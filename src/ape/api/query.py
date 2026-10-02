@@ -486,6 +486,9 @@ class AccountTransactionQuery(_BaseQuery[ReceiptAPI]):
     """
     A ``QueryType`` that collects properties of ``ReceiptAPI`` over a range
     of transactions made by ``account`` between ``start_nonce`` and ``stop_nonce``.
+
+    ``*`` is the receipt's constructor fields, except ``transaction``.
+    Fields of that transaction, such as ``nonce``, can be selected by name.
     """
 
     Model = ReceiptAPI

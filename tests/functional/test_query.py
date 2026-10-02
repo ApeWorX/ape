@@ -11,6 +11,7 @@ from pydantic import Field
 
 from ape.api import query as query_api
 from ape.api.query import (
+    AccountTransactionQuery,
     BlockQuery,
     ContractEventQuery,
     ContractMethodQuery,
@@ -118,6 +119,29 @@ def test_account_history_query(sender, receiver, eth_tester_provider):
     assert isinstance(df, nw.DataFrame)
     assert [int(value) for value in df["nonce"].to_list()] == [int(receipt.nonce)]
     assert [int(value) for value in df["value"].to_list()] == [100]
+
+    wildcard = sender.history.query("*", stop_nonce=receipt.nonce)
+    assert "transaction" not in wildcard.columns
+    assert wildcard["txn_hash"].to_list() == [receipt.txn_hash]
+
+
+def test_account_history_wildcard_omits_transaction():
+    query = AccountTransactionQuery(
+        columns=["*"],
+        account="0x" + "00" * 20,
+        start_nonce=0,
+        stop_nonce=1,
+    )
+    assert "transaction" not in query.columns
+    assert "txn_hash" in query.columns
+
+    by_name = AccountTransactionQuery(
+        columns=["nonce", "transaction"],
+        account="0x" + "00" * 20,
+        start_nonce=0,
+        stop_nonce=1,
+    )
+    assert by_name.columns == ["nonce", "transaction"]
 
 
 def test_account_history_wildcard_flattens_the_transaction(sender, receiver, eth_tester_provider):
