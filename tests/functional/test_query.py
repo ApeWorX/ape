@@ -540,7 +540,8 @@ def test_find_creation_in_block_via_geth_nested(monkeypatch, owner):
     """
     from unittest.mock import MagicMock
 
-    from ape_ethereum.query import EthereumQueryProvider
+    from ape.api.query import ContractCreationQuery
+    from ape_ethereum.query import ContractCreationCursor
 
     factory = "0x" + "aa" * 20
     child = "0x" + "bb" * 20
@@ -568,14 +569,27 @@ def test_find_creation_in_block_via_geth_nested(monkeypatch, owner):
     ]
     provider = MagicMock()
     provider.make_request.return_value = traces
-    monkeypatch.setattr(EthereumQueryProvider, "provider", provider)
-    engine = EthereumQueryProvider()
+    monkeypatch.setattr(ContractCreationCursor, "provider", provider)
+    cursor = ContractCreationCursor(
+        query=ContractCreationQuery(columns=["*"], contract=owner.address)
+    )
 
-    actual = list(engine._find_creation_in_block_via_geth(5, grandchild))
+    actual = list(cursor._find_creation_in_block_via_geth(5, grandchild))
     assert len(actual) == 1
     assert actual[0].deployer == owner.address
     assert actual[0].factory.lower() == child
 
-    (creation,) = engine._find_creation_in_block_via_geth(5, child)
+    (creation,) = cursor._find_creation_in_block_via_geth(5, child)
     assert creation.factory.lower() == factory
-    assert list(engine._find_creation_in_block_via_geth(5, reverted)) == []
+    assert list(cursor._find_creation_in_block_via_geth(5, reverted)) == []
+
+
+def test_otterscan_creation_cursor_is_empty_for_a_null_result(eth_tester_provider, mocker):
+    from ape.api.query import ContractCreationQuery
+    from ape_node.query import ContractCreationCursor
+
+    make_request = mocker.patch.object(type(eth_tester_provider), "make_request", return_value=None)
+    query = ContractCreationQuery(columns=["*"], contract="0x" + "00" * 20)
+
+    assert list(ContractCreationCursor(query=query).as_model_iter()) == []
+    make_request.assert_called_once_with("ots_getContractCreator", [query.contract])
