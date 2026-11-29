@@ -16,6 +16,14 @@ def test_history(sender, receiver, chain):
     assert txn.receiver == receipt.receiver == receiver
 
 
+def test_history_from_fresh_session(sender, receiver, chain):
+    receipt = sender.transfer(receiver, 1)
+    history = chain.history[sender]
+    history.sessional.clear()
+
+    assert list(history) == [receipt]
+
+
 @explorer_test
 def test_history_caches_sender_over_address_key(
     chain, eth_tester_provider, sender, project, ethereum, mock_explorer
