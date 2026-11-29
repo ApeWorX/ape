@@ -442,8 +442,8 @@ def is_evm_precompile(address: str) -> bool:
         bool
     """
     try:
-        address = address.replace("0x", "")
-        return 0 < sum(int(x) for x in address) < 10
+        # NOTE: Precompiles live at 0x01 through 0x11 (as of Prague).
+        return address.lower().startswith("0x") and 0 < int(address, 16) <= 0x11
     except Exception:  # noqa: BLE001
         return False
 
