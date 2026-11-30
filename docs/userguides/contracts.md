@@ -519,3 +519,46 @@ def main():
 ```
 
 When using `allowFailure=True` (the default), if a specific call in the multicall fails, the overall multicall will still succeed and the result for the failed call will be `None`. This is useful when you want to batch multiple calls together and don't want the entire batch to fail if just one call fails.
+
+### Using multicall on local or forked networks
+
+Multicall relies on the Multicall3 contract being deployed at its canonical address.
+A fresh local chain, such as `anvil` or a Hardhat node, does not have it, so using multicall there raises an `UnsupportedChainError`.
+Forks of chains where Multicall3 is already deployed, such as `ethereum:mainnet-fork`, work without any extra steps.
+
+To use multicall on a local network, or on a fork of a chain without Multicall3, call `multicall.BaseMulticall.inject()` after connecting.
+It writes the Multicall3 bytecode to the canonical address and marks the current chain as supported.
+`inject()` uses the provider's `set_code` method, so it needs a provider that supports it, such as `ape-foundry` or `ape-hardhat`.
+The default `test` provider (EthTester) does not support it.
+
+```python
+import ape
+from ape_ethereum import multicall
+
+
+def main():
+    with ape.networks.ethereum.local.use_provider("foundry"):
+        # Deploy Multicall3 to the local chain.
+        multicall.BaseMulticall.inject()
+
+        owner = ape.accounts.test_accounts[0]
+        token = ape.project.Token.deploy(sender=owner)
+
+        call = multicall.Call()
+        call.add(token.totalSupply)
+        call.add(token.balanceOf, owner)
+        print(list(call()))
+```
+
+In tests, you can do the same thing with a fixture:
+
+```python
+import pytest
+from ape_ethereum import multicall
+
+
+@pytest.fixture(scope="session")
+def use_multicall():
+    # Request this fixture in any test that uses multicall.
+    return multicall.BaseMulticall.inject()
+```

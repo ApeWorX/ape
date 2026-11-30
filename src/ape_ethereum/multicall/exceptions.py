@@ -17,7 +17,11 @@ class ValueRequired(MulticallException):
 
 class UnsupportedChainError(MulticallException):
     def __init__(self):
-        super().__init__("Multicall not supported on this chain.")
+        super().__init__(
+            "Multicall not supported on this chain. "
+            "On a local or development network, call `multicall.BaseMulticall.inject()` "
+            "first to deploy Multicall3 (requires a provider that supports `set_code`)."
+        )
 
 
 class NotExecutedError(MulticallException):
