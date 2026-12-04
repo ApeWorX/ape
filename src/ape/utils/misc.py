@@ -430,26 +430,28 @@ def get_current_timestamp_ms() -> int:
     return round(datetime.now(tz=timezone.utc).timestamp() * 1000)
 
 
-PRECOMPILE_ADDRESSES = frozenset({
-    0x01,    # ecrecover
-    0x02,    # sha256
-    0x03,    # ripemd160
-    0x04,    # identity
-    0x05,    # modexp
-    0x06,    # ecadd
-    0x07,    # ecmul
-    0x08,    # ecpairing
-    0x09,    # blake2f
-    0x0A,    # point evaluation
-    0x0B,    # BLS12-381 G1 addition
-    0x0C,    # BLS12-381 G1 multi-scalar multiplication
-    0x0D,    # BLS12-381 G2 addition
-    0x0E,    # BLS12-381 G2 multi-scalar multiplication
-    0x0F,    # BLS12-381 pairing
-    0x10,    # BLS12-381 map field element to G1
-    0x11,    # BLS12-381 map field element to G2
-    0x100,   # P256VERIFY
-})
+PRECOMPILE_ADDRESSES = frozenset(
+    {
+        0x01,    # ecrecover
+        0x02,    # sha256
+        0x03,    # ripemd160
+        0x04,    # identity
+        0x05,    # modexp
+        0x06,    # ecadd
+        0x07,    # ecmul
+        0x08,    # ecpairing
+        0x09,    # blake2f
+        0x0A,    # point evaluation
+        0x0B,    # BLS12-381 G1 addition
+        0x0C,    # BLS12-381 G1 multi-scalar multiplication
+        0x0D,    # BLS12-381 G2 addition
+        0x0E,    # BLS12-381 G2 multi-scalar multiplication
+        0x0F,    # BLS12-381 pairing
+        0x10,    # BLS12-381 map field element to G1
+        0x11,    # BLS12-381 map field element to G2
+        0x100,   # P256VERIFY
+    }
+)
 
 
 def is_evm_precompile(address: str) -> bool:
