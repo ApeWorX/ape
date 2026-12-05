@@ -3,6 +3,7 @@ import time
 from collections.abc import Iterator
 from functools import cached_property, singledispatchmethod
 from itertools import tee
+from typing import cast
 
 from ape.api.query import (
     AccountTransactionQuery,
@@ -19,6 +20,7 @@ from ape.exceptions import QueryEngineError
 from ape.logging import logger
 from ape.plugins._utils import clean_plugin_name
 from ape.utils.basemodel import ManagerAccessMixin
+from ape_query import QueryConfig
 
 
 class DefaultQueryProvider(QueryAPI):
@@ -197,12 +199,15 @@ class QueryManager(ManagerAccessMixin):
             )
 
         # Update any caches
-        for engine in self.engines.values():
-            if not isinstance(engine, sel_engine.__class__):
-                result, cache_data = tee(result)
-                try:
-                    engine.update_cache(query, cache_data)
-                except QueryEngineError as err:
-                    logger.error(str(err))
+        config = cast(QueryConfig, self.local_project.config.get_config("query"))
+        for engine_name, engine in self.engines.items():
+            if engine_name in config.skip_cache or isinstance(engine, sel_engine.__class__):
+                continue
+
+            result, cache_data = tee(result)
+            try:
+                engine.update_cache(query, cache_data)
+            except QueryEngineError as err:
+                logger.error(str(err))
 
         return result

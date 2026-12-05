@@ -37,6 +37,7 @@ CORE_PLUGINS = [
     "ape_networks",
     "ape_plugins",
     "ape_pm",
+    "ape_query",
     "ape_run",
     "ape_test",
 ]

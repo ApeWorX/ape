@@ -79,6 +79,7 @@ Here is the complete list of supported prefixes that come with Ape out-of-the-bo
 | ape_ethereum  | APE_ETHEREUM |
 | ape_networks  | APE_NETWORKS |
 | ape_node      | APE_NODE     |
+| ape_query     | APE_QUERY    |
 | ape_test      | APE_TEST     |
 
 Each plugin outside the core package may define its own prefix, but the standard is `APE_PLUGINNAME_`.
@@ -347,6 +348,18 @@ Install these plugins by running command:
 
 ```bash
 ape plugins install .
+```
+
+## Query
+
+Use `query.skip-cache` to prevent specific query engines from caching results produced by other engines.
+Use the engine name without the `ape-` prefix. The listed engines can still execute queries.
+The list is empty by default, so cache updates continue as usual unless you opt out.
+
+```yaml
+query:
+  skip-cache:
+    - cache
 ```
 
 ## Request Headers

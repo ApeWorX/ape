@@ -1,10 +1,49 @@
 import time
+from collections.abc import Iterator
 
 import pandas as pd
 import pytest
 
-from ape.api.query import validate_and_expand_columns
+from ape import project
+from ape.api.query import BlockQuery, QueryAPI, QueryType, validate_and_expand_columns
 from ape.utils import DEFAULT_TEST_CHAIN_ID, BaseInterfaceModel
+
+
+class RecordingQueryEngine(QueryAPI):
+    def __init__(self):
+        self.cached: list[BaseInterfaceModel] = []
+
+    def estimate_query(self, query: QueryType) -> int | None:
+        return 1_000
+
+    def perform_query(self, query: QueryType) -> Iterator[BaseInterfaceModel]:
+        return iter(())
+
+    def update_cache(self, query: QueryType, result: Iterator[BaseInterfaceModel]) -> None:
+        self.cached.extend(result)
+
+
+@pytest.mark.parametrize("skip_cache", [False, True])
+def test_query_skip_cache(chain, tmp_path, monkeypatch, skip_cache):
+    query_manager = chain.query_manager
+    listed_engine = RecordingQueryEngine()
+    unlisted_engine = RecordingQueryEngine()
+    monkeypatch.setitem(query_manager.engines, "external-cache", listed_engine)
+    monkeypatch.setitem(query_manager.engines, "external-cache-backup", unlisted_engine)
+
+    if skip_cache:
+        (tmp_path / "ape-config.yaml").write_text(
+            "query:\n  skip-cache:\n    - external-cache\n", encoding="utf-8"
+        )
+
+    with project.chdir(tmp_path):
+        query = BlockQuery(columns=["number"], start_block=0, stop_block=0)
+        expected = [chain.blocks[0]]
+
+        assert list(query_manager.query(query)) == expected
+        assert listed_engine.cached == ([] if skip_cache else expected)
+        assert unlisted_engine.cached == expected
+        assert list(query_manager.query(query, engine_to_use="external-cache")) == []
 
 
 def test_basic_query(chain, eth_tester_provider):
