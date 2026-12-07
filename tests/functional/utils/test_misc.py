@@ -1,4 +1,5 @@
 import asyncio
+from functools import cached_property
 
 import pytest
 from eth_pydantic_types import HexBytes
@@ -10,11 +11,13 @@ from ape.utils.misc import (
     ZERO_ADDRESS,
     _dict_overlay,
     add_padding_to_strings,
+    cached_cwd_dependent_property,
     extract_nested_value,
     get_package_version,
     is_evm_precompile,
     is_zero_hex,
     log_instead_of_fail,
+    pop_cached_cwd_dependent_properties,
     pragma_str_to_specifier_set,
     raises_not_implemented,
     run_until_complete,
@@ -106,6 +109,22 @@ def test_is_not_evm_precompile(zero_address, owner):
     assert not is_evm_precompile("MyContract")
 
 
+@pytest.mark.parametrize("address", (f"0x{'0' * 39}a", f"0x{'0' * 38}11", "0x0A"))
+def test_is_evm_precompile_hex_digits(address):
+    assert is_evm_precompile(address)
+
+
+@pytest.mark.parametrize("address", (f"0x1{'0' * 39}", f"0x{'0' * 38}12", f"0x{'0' * 37}111"))
+def test_is_not_evm_precompile_low_digit_sum(address):
+    # The digits add up to less than 10 but the address is not a precompile.
+    assert not is_evm_precompile(address)
+
+
+def test_is_not_evm_precompile_method_name():
+    # A method name made of hex letters is not an address.
+    assert not is_evm_precompile("a")
+
+
 @pytest.mark.parametrize("addr", (ZERO_ADDRESS, "0x", "0x0"))
 def test_is_zero_address(addr):
     assert is_zero_hex(addr)
@@ -175,3 +194,22 @@ def test_log_instead_of_fail(ape_caplog):
 
     my_method()
     assert "Oh no!" in ape_caplog.head
+
+
+def test_pop_cached_cwd_dependent_properties_skips_cached_property():
+    class Holder:
+        @cached_cwd_dependent_property
+        def cwd_dependent_value(self) -> int:
+            return 1
+
+        @cached_property
+        def plain_value(self) -> int:
+            return 2
+
+    holder = Holder()
+    assert holder.cwd_dependent_value == 1
+    assert holder.plain_value == 2
+
+    assert pop_cached_cwd_dependent_properties(holder) == {"cwd_dependent_value": 1}
+    assert "cwd_dependent_value" not in holder.__dict__
+    assert holder.__dict__["plain_value"] == 2
