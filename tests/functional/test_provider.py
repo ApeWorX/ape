@@ -25,10 +25,12 @@ from ape.exceptions import (
     BlockNotFoundError,
     ContractLogicError,
     CustomError,
+    OutOfGasError,
     ProviderError,
     TransactionError,
     TransactionNotFoundError,
     UnknownSnapshotError,
+    VirtualMachineError,
 )
 from ape.types.events import LogFilter
 from ape.utils.testing import DEFAULT_TEST_CHAIN_ID
@@ -501,6 +503,22 @@ def test_estimate_gas_cost_decodes_custom_error(
         provider.estimate_gas_cost(nested_error_txn)
 
     assert err.value.inputs == {"addr": error_caller_contract.address, "counter": 123}
+
+
+def test_get_virtual_machine_error_preserves_non_revert_errors_with_data(ethereum):
+    provider = EthereumNodeProvider(network=ethereum.local)
+
+    out_of_gas = provider.get_virtual_machine_error(
+        Web3RPCError({"code": -32_000, "message": "out of gas", "data": "0x"})
+    )
+    assert isinstance(out_of_gas, OutOfGasError)
+    assert not isinstance(out_of_gas, ContractLogicError)
+
+    insufficient = provider.get_virtual_machine_error(
+        Web3RPCError({"code": -32_000, "message": "insufficient funds", "data": "0x"})
+    )
+    assert isinstance(insufficient, VirtualMachineError)
+    assert not isinstance(insufficient, ContractLogicError)
 
 
 def test_get_virtual_machine_error_panic(eth_tester_provider, mocker):

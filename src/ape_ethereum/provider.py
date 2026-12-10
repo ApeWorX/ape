@@ -1496,9 +1496,6 @@ class Web3Provider(ProviderAPI, ABC):
 
             err_data = parsed
 
-        if revert_err := get_contract_logic_error(cast("RPCError", err_data)):
-            return self._handle_execution_reverted(revert_err, **kwargs)
-
         if not (err_msg := err_data.get("message")):
             return VirtualMachineError(base_err=exception, **kwargs)
 
@@ -1515,6 +1512,20 @@ class Web3Provider(ProviderAPI, ABC):
 
         elif "out of gas" in str(err_msg) or "intrinsic gas too low" in str(err_msg):
             return OutOfGasError(code=err_data.get("code"), base_err=exception, **kwargs)
+
+        rpc_data = err_data.get("data")
+        has_revert_data = (
+            isinstance(rpc_data, str)
+            and len(rpc_data) >= 10
+            and is_0x_prefixed(rpc_data)
+            and is_hex(rpc_data)
+        )
+        if (
+            err_data.get("code") == 3
+            or "execution reverted" in str(err_msg).lower()
+            or has_revert_data
+        ) and (revert_err := get_contract_logic_error(cast("RPCError", err_data))):
+            return self._handle_execution_reverted(revert_err, **kwargs)
 
         return VirtualMachineError(str(err_msg), code=(err_data or {}).get("code"), **kwargs)
 
