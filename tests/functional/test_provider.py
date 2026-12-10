@@ -41,7 +41,7 @@ from ape_ethereum.provider import (
     _sanitize_web3_url,
 )
 from ape_ethereum.trace import TransactionTrace
-from ape_ethereum.transactions import TransactionStatusEnum, TransactionType
+from ape_ethereum.transactions import StaticFeeTransaction, TransactionStatusEnum, TransactionType
 from ape_test import LocalProvider
 
 
@@ -519,6 +519,43 @@ def test_get_virtual_machine_error_preserves_non_revert_errors_with_data(ethereu
     )
     assert isinstance(insufficient, VirtualMachineError)
     assert not isinstance(insufficient, ContractLogicError)
+
+
+def test_get_virtual_machine_error_revert_edge_cases(ethereum):
+    provider = EthereumNodeProvider(network=ethereum.local)
+    unsigned_txn = StaticFeeTransaction(
+        nonce=5,
+        receiver="0x0000000000000000000000000000000000000001",
+        gas_limit=21_000,
+        gas_price=1,
+    )
+
+    empty_data = provider.get_virtual_machine_error(
+        Web3ContractLogicError("execution reverted", data="0x")
+    )
+    assert isinstance(empty_data, ContractLogicError)
+    assert empty_data.revert_message == "Transaction failed."
+
+    gas_revert = provider.get_virtual_machine_error(
+        ValueError(repr({"code": 3, "message": "execution reverted: out of gas"})),
+        trace=lambda: None,
+    )
+    assert isinstance(gas_revert, ContractLogicError)
+    assert gas_revert.revert_message == "out of gas"
+
+    nonce_revert = provider.get_virtual_machine_error(
+        ValueError({"code": 3, "message": "execution reverted: nonce too low"}),
+        txn=unsigned_txn,
+    )
+    assert isinstance(nonce_revert, ContractLogicError)
+    assert nonce_revert.revert_message == "nonce too low"
+
+    unsigned_revert = provider.get_virtual_machine_error(
+        ValueError({"code": 3, "message": "execution reverted"}),
+        txn=unsigned_txn,
+    )
+    assert isinstance(unsigned_revert, ContractLogicError)
+    assert unsigned_revert.revert_message == "Transaction failed."
 
 
 def test_get_virtual_machine_error_panic(eth_tester_provider, mocker):

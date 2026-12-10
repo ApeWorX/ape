@@ -59,6 +59,7 @@ from ape.exceptions import (
     OutOfGasError,
     ProviderError,
     ProviderNotConnectedError,
+    SignatureError,
     TransactionError,
     TransactionNotFoundError,
     VirtualMachineError,
@@ -1503,16 +1504,6 @@ class Web3Provider(ProviderAPI, ABC):
             # Some nodes return the revert data as the error message.
             return self._handle_execution_reverted(err_msg, **kwargs)
 
-        elif txn is not None and "nonce too low" in str(err_msg):
-            txn = cast(TransactionAPI, txn)
-            new_err_msg = f"Nonce '{txn.nonce}' is too low"
-            return VirtualMachineError(
-                new_err_msg, base_err=exception, code=err_data.get("code"), **kwargs
-            )
-
-        elif "out of gas" in str(err_msg) or "intrinsic gas too low" in str(err_msg):
-            return OutOfGasError(code=err_data.get("code"), base_err=exception, **kwargs)
-
         rpc_data = err_data.get("data")
         has_revert_data = (
             isinstance(rpc_data, str)
@@ -1521,11 +1512,19 @@ class Web3Provider(ProviderAPI, ABC):
             and is_hex(rpc_data)
         )
         if (
-            err_data.get("code") == 3
-            or "execution reverted" in str(err_msg).lower()
-            or has_revert_data
+            err_data.get("code") == 3 or "execution reverted" in str(err_msg) or has_revert_data
         ) and (revert_err := get_contract_logic_error(cast("RPCError", err_data))):
             return self._handle_execution_reverted(revert_err, **kwargs)
+
+        if txn is not None and "nonce too low" in str(err_msg):
+            txn = cast(TransactionAPI, txn)
+            new_err_msg = f"Nonce '{txn.nonce}' is too low"
+            return VirtualMachineError(
+                new_err_msg, base_err=exception, code=err_data.get("code"), **kwargs
+            )
+
+        elif "out of gas" in str(err_msg) or "intrinsic gas too low" in str(err_msg):
+            return OutOfGasError(code=err_data.get("code"), base_err=exception, **kwargs)
 
         return VirtualMachineError(str(err_msg), code=(err_data or {}).get("code"), **kwargs)
 
@@ -1563,20 +1562,37 @@ class Web3Provider(ProviderAPI, ABC):
         if isinstance(exception, Web3ContractLogicError) and no_reason:
             # Check for custom exception data and use that as the message instead.
             # This allows compiler exception enrichment to function.
-            if isinstance(data, str) and data != "no data" and is_hex(data):
-                message = add_0x_prefix(HexStr(data))
+            if (
+                isinstance(data, str)
+                and data != "no data"
+                and is_hex(data)
+                and len(hex_data := add_0x_prefix(HexStr(data))) > 2
+            ):
+                message = hex_data
                 no_reason = False
 
-            else:
-                if trace is None and txn is not None:
-                    trace = self.provider.get_transaction_trace(to_hex(txn.txn_hash))
+            elif trace is None and txn is not None:
+                try:
+                    txn_hash = to_hex(txn.txn_hash)
+                except SignatureError:
+                    txn_hash = None
 
-                if trace is not None:
-                    if callable(trace):
-                        trace = params["trace"] = trace()
-                    if trace is not None and (revert_message := trace.revert_message):
-                        message = revert_message
-                        no_reason = False
+                if txn_hash is not None:
+                    try:
+                        candidate_trace = self.provider.get_transaction_trace(txn_hash)
+                        if revert_message := candidate_trace.revert_message:
+                            message = revert_message
+                            no_reason = False
+                        trace = candidate_trace
+                    except (ApeException, TransactionNotFound, Web3RPCError, ValueError):
+                        trace = None
+
+            elif trace is not None:
+                if callable(trace):
+                    trace = params["trace"] = trace()
+                if trace is not None and (revert_message := trace.revert_message):
+                    message = revert_message
+                    no_reason = False
 
         result = (
             ContractLogicError(txn=txn, **params)
