@@ -59,6 +59,7 @@ from ape.exceptions import (
     OutOfGasError,
     ProviderError,
     ProviderNotConnectedError,
+    SignatureError,
     TransactionError,
     TransactionNotFoundError,
     VirtualMachineError,
@@ -79,6 +80,7 @@ WEB3_PROVIDER_URI_ENV_VAR_NAME = "WEB3_PROVIDER_URI"
 
 if TYPE_CHECKING:
     from ethpm_types import EventABI
+    from web3.types import RPCError
 
     from ape.api.trace import TraceAPI
     from ape.types.address import AddressType
@@ -1478,16 +1480,22 @@ class Web3Provider(ProviderAPI, ABC):
             return VirtualMachineError(base_err=exception, **kwargs)
 
         err_data = exception.args[0] if (hasattr(exception, "args") and exception.args) else None
-        if isinstance(err_data, str) and "execution reverted" in err_data:
-            return self._handle_execution_reverted(exception, **kwargs)
-
-        elif not isinstance(err_data, dict):
+        if not isinstance(err_data, dict):
             # Maybe it is a JSON-str.
             # NOTE: For some reason, it comes back with single quotes though.
             try:
-                err_data = json.loads(str(err_data or "").replace("'", '"'))
+                parsed = json.loads(str(err_data or "").replace("'", '"'))
             except Exception:  # noqa: BLE001
+                if isinstance(err_data, str) and "execution reverted" in err_data:
+                    return self._handle_execution_reverted(exception, **kwargs)
                 return VirtualMachineError(base_err=exception, **kwargs)
+
+            if not isinstance(parsed, dict):
+                if isinstance(err_data, str) and "execution reverted" in err_data:
+                    return self._handle_execution_reverted(exception, **kwargs)
+                return VirtualMachineError(base_err=exception, **kwargs)
+
+            err_data = parsed
 
         if not (err_msg := err_data.get("message")):
             return VirtualMachineError(base_err=exception, **kwargs)
@@ -1496,7 +1504,19 @@ class Web3Provider(ProviderAPI, ABC):
             # Some nodes return the revert data as the error message.
             return self._handle_execution_reverted(err_msg, **kwargs)
 
-        elif txn is not None and "nonce too low" in str(err_msg):
+        rpc_data = err_data.get("data")
+        has_revert_data = (
+            isinstance(rpc_data, str)
+            and len(rpc_data) >= 10
+            and is_0x_prefixed(rpc_data)
+            and is_hex(rpc_data)
+        )
+        if (
+            err_data.get("code") == 3 or "execution reverted" in str(err_msg) or has_revert_data
+        ) and (revert_err := get_contract_logic_error(cast("RPCError", err_data))):
+            return self._handle_execution_reverted(revert_err, **kwargs)
+
+        if txn is not None and "nonce too low" in str(err_msg):
             txn = cast(TransactionAPI, txn)
             new_err_msg = f"Nonce '{txn.nonce}' is too low"
             return VirtualMachineError(
@@ -1518,7 +1538,12 @@ class Web3Provider(ProviderAPI, ABC):
         set_ape_traceback: bool | None = None,
     ) -> ContractLogicError:
         if hasattr(exception, "args") and len(exception.args) == 2:
-            message = exception.args[0].replace("execution reverted: ", "")
+            first_arg = exception.args[0]
+            message = (
+                first_arg.replace("execution reverted: ", "")
+                if isinstance(first_arg, str)
+                else str(first_arg)
+            )
             data = exception.args[1]
         else:
             message = str(exception).split(":")[-1].strip()
@@ -1537,19 +1562,37 @@ class Web3Provider(ProviderAPI, ABC):
         if isinstance(exception, Web3ContractLogicError) and no_reason:
             # Check for custom exception data and use that as the message instead.
             # This allows compiler exception enrichment to function.
-            if data != "no data" and is_hex(data):
-                message = add_0x_prefix(data)
+            if (
+                isinstance(data, str)
+                and data != "no data"
+                and is_hex(data)
+                and len(hex_data := add_0x_prefix(HexStr(data))) > 2
+            ):
+                message = hex_data
+                no_reason = False
 
-            else:
-                if trace is None and txn is not None:
-                    trace = self.provider.get_transaction_trace(to_hex(txn.txn_hash))
+            elif trace is None and txn is not None:
+                try:
+                    txn_hash = to_hex(txn.txn_hash)
+                except SignatureError:
+                    txn_hash = None
 
-                if trace is not None:
-                    if callable(trace):
-                        trace = params["trace"] = trace()
-                    if trace is not None and (revert_message := trace.revert_message):
-                        message = revert_message
-                        no_reason = False
+                if txn_hash is not None:
+                    try:
+                        candidate_trace = self.provider.get_transaction_trace(txn_hash)
+                        if revert_message := candidate_trace.revert_message:
+                            message = revert_message
+                            no_reason = False
+                        trace = candidate_trace
+                    except (ApeException, TransactionNotFound, Web3RPCError, ValueError):
+                        trace = None
+
+            elif trace is not None:
+                if callable(trace):
+                    trace = params["trace"] = trace()
+                if trace is not None and (revert_message := trace.revert_message):
+                    message = revert_message
+                    no_reason = False
 
         result = (
             ContractLogicError(txn=txn, **params)

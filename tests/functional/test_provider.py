@@ -8,7 +8,15 @@ from eth_typing import HexStr
 from eth_utils import ValidationError, keccak, to_hex
 from hexbytes import HexBytes
 from requests import HTTPError
-from web3.exceptions import ContractPanicError, TimeExhausted, Web3RPCError
+from web3.exceptions import (
+    ContractCustomError,
+    ContractPanicError,
+    TimeExhausted,
+    Web3RPCError,
+)
+from web3.exceptions import (
+    ContractLogicError as Web3ContractLogicError,
+)
 
 from ape import convert
 from ape.api.providers import SubprocessProvider
@@ -17,10 +25,12 @@ from ape.exceptions import (
     BlockNotFoundError,
     ContractLogicError,
     CustomError,
+    OutOfGasError,
     ProviderError,
     TransactionError,
     TransactionNotFoundError,
     UnknownSnapshotError,
+    VirtualMachineError,
 )
 from ape.types.events import LogFilter
 from ape.utils.testing import DEFAULT_TEST_CHAIN_ID
@@ -31,7 +41,7 @@ from ape_ethereum.provider import (
     _sanitize_web3_url,
 )
 from ape_ethereum.trace import TransactionTrace
-from ape_ethereum.transactions import TransactionStatusEnum, TransactionType
+from ape_ethereum.transactions import StaticFeeTransaction, TransactionStatusEnum, TransactionType
 from ape_test import LocalProvider
 
 
@@ -439,6 +449,113 @@ def test_get_virtual_machine_error_revert_data_message(
     actual = provider.get_virtual_machine_error(exception, txn=nested_error_txn)
     assert isinstance(actual, CustomError)
     assert actual.inputs == {"addr": error_caller_contract.address, "counter": 123}
+
+
+@pytest.mark.parametrize("as_str", (False, True))
+def test_get_virtual_machine_error_rpc_dict_custom_error(
+    ethereum, error_contract, error_caller_contract, nested_error_txn, as_str
+):
+    abi = error_contract.Unauthorized.abi
+    revert_data = keccak(text=abi.selector)[:4] + ethereum.encode_calldata(
+        abi, error_caller_contract.address, 123
+    )
+    payload = {"code": 3, "message": "execution reverted", "data": to_hex(revert_data)}
+    exception = Web3RPCError(repr(payload) if as_str else payload)
+    provider = EthereumNodeProvider(network=ethereum.local)
+    actual = provider.get_virtual_machine_error(exception, txn=nested_error_txn)
+    assert isinstance(actual, CustomError)
+    assert actual.inputs == {"addr": error_caller_contract.address, "counter": 123}
+
+
+def test_get_virtual_machine_error_logic_error_with_hex_data(
+    ethereum, error_contract, error_caller_contract, nested_error_txn
+):
+    abi = error_contract.Unauthorized.abi
+    revert_data = keccak(text=abi.selector)[:4] + ethereum.encode_calldata(
+        abi, error_caller_contract.address, 123
+    )
+    exception = Web3ContractLogicError("execution reverted", data=to_hex(revert_data))
+    provider = EthereumNodeProvider(network=ethereum.local)
+    actual = provider.get_virtual_machine_error(exception, txn=nested_error_txn)
+    assert isinstance(actual, CustomError)
+    assert actual.inputs == {"addr": error_caller_contract.address, "counter": 123}
+
+
+@pytest.mark.parametrize("exc_kind", ("rpc_dict", "custom_error"))
+def test_estimate_gas_cost_decodes_custom_error(
+    ethereum, error_contract, error_caller_contract, nested_error_txn, exc_kind
+):
+    abi = error_contract.Unauthorized.abi
+    revert_data = keccak(text=abi.selector)[:4] + ethereum.encode_calldata(
+        abi, error_caller_contract.address, 123
+    )
+    hex_data = to_hex(revert_data)
+    exc = (
+        Web3RPCError({"code": 3, "message": "execution reverted", "data": hex_data})
+        if exc_kind == "rpc_dict"
+        else ContractCustomError(hex_data, data=hex_data)
+    )
+    provider = EthereumNodeProvider(network=ethereum.local)
+    mock_w3 = mock.MagicMock()
+    mock_w3.eth.estimate_gas.side_effect = exc
+    provider._web3 = mock_w3
+    with pytest.raises(CustomError) as err:
+        provider.estimate_gas_cost(nested_error_txn)
+
+    assert err.value.inputs == {"addr": error_caller_contract.address, "counter": 123}
+
+
+def test_get_virtual_machine_error_preserves_non_revert_errors_with_data(ethereum):
+    provider = EthereumNodeProvider(network=ethereum.local)
+
+    out_of_gas = provider.get_virtual_machine_error(
+        Web3RPCError({"code": -32_000, "message": "out of gas", "data": "0x"})
+    )
+    assert isinstance(out_of_gas, OutOfGasError)
+    assert not isinstance(out_of_gas, ContractLogicError)
+
+    insufficient = provider.get_virtual_machine_error(
+        Web3RPCError({"code": -32_000, "message": "insufficient funds", "data": "0x"})
+    )
+    assert isinstance(insufficient, VirtualMachineError)
+    assert not isinstance(insufficient, ContractLogicError)
+
+
+def test_get_virtual_machine_error_revert_edge_cases(ethereum):
+    provider = EthereumNodeProvider(network=ethereum.local)
+    unsigned_txn = StaticFeeTransaction(
+        nonce=5,
+        receiver="0x0000000000000000000000000000000000000001",
+        gas_limit=21_000,
+        gas_price=1,
+    )
+
+    empty_data = provider.get_virtual_machine_error(
+        Web3ContractLogicError("execution reverted", data="0x")
+    )
+    assert isinstance(empty_data, ContractLogicError)
+    assert empty_data.revert_message == "Transaction failed."
+
+    gas_revert = provider.get_virtual_machine_error(
+        ValueError(repr({"code": 3, "message": "execution reverted: out of gas"})),
+        trace=lambda: None,
+    )
+    assert isinstance(gas_revert, ContractLogicError)
+    assert gas_revert.revert_message == "out of gas"
+
+    nonce_revert = provider.get_virtual_machine_error(
+        ValueError({"code": 3, "message": "execution reverted: nonce too low"}),
+        txn=unsigned_txn,
+    )
+    assert isinstance(nonce_revert, ContractLogicError)
+    assert nonce_revert.revert_message == "nonce too low"
+
+    unsigned_revert = provider.get_virtual_machine_error(
+        ValueError({"code": 3, "message": "execution reverted"}),
+        txn=unsigned_txn,
+    )
+    assert isinstance(unsigned_revert, ContractLogicError)
+    assert unsigned_revert.revert_message == "Transaction failed."
 
 
 def test_get_virtual_machine_error_panic(eth_tester_provider, mocker):
