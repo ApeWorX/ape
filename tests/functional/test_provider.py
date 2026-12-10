@@ -8,7 +8,15 @@ from eth_typing import HexStr
 from eth_utils import ValidationError, keccak, to_hex
 from hexbytes import HexBytes
 from requests import HTTPError
-from web3.exceptions import ContractPanicError, TimeExhausted, Web3RPCError
+from web3.exceptions import (
+    ContractCustomError,
+    ContractPanicError,
+    TimeExhausted,
+    Web3RPCError,
+)
+from web3.exceptions import (
+    ContractLogicError as Web3ContractLogicError,
+)
 
 from ape import convert
 from ape.api.providers import SubprocessProvider
@@ -439,6 +447,60 @@ def test_get_virtual_machine_error_revert_data_message(
     actual = provider.get_virtual_machine_error(exception, txn=nested_error_txn)
     assert isinstance(actual, CustomError)
     assert actual.inputs == {"addr": error_caller_contract.address, "counter": 123}
+
+
+@pytest.mark.parametrize("as_str", (False, True))
+def test_get_virtual_machine_error_rpc_dict_custom_error(
+    ethereum, error_contract, error_caller_contract, nested_error_txn, as_str
+):
+    abi = error_contract.Unauthorized.abi
+    revert_data = keccak(text=abi.selector)[:4] + ethereum.encode_calldata(
+        abi, error_caller_contract.address, 123
+    )
+    payload = {"code": 3, "message": "execution reverted", "data": to_hex(revert_data)}
+    exception = Web3RPCError(repr(payload) if as_str else payload)
+    provider = EthereumNodeProvider(network=ethereum.local)
+    actual = provider.get_virtual_machine_error(exception, txn=nested_error_txn)
+    assert isinstance(actual, CustomError)
+    assert actual.inputs == {"addr": error_caller_contract.address, "counter": 123}
+
+
+def test_get_virtual_machine_error_logic_error_with_hex_data(
+    ethereum, error_contract, error_caller_contract, nested_error_txn
+):
+    abi = error_contract.Unauthorized.abi
+    revert_data = keccak(text=abi.selector)[:4] + ethereum.encode_calldata(
+        abi, error_caller_contract.address, 123
+    )
+    exception = Web3ContractLogicError("execution reverted", data=to_hex(revert_data))
+    provider = EthereumNodeProvider(network=ethereum.local)
+    actual = provider.get_virtual_machine_error(exception, txn=nested_error_txn)
+    assert isinstance(actual, CustomError)
+    assert actual.inputs == {"addr": error_caller_contract.address, "counter": 123}
+
+
+@pytest.mark.parametrize("exc_kind", ("rpc_dict", "custom_error"))
+def test_estimate_gas_cost_decodes_custom_error(
+    ethereum, error_contract, error_caller_contract, nested_error_txn, exc_kind
+):
+    abi = error_contract.Unauthorized.abi
+    revert_data = keccak(text=abi.selector)[:4] + ethereum.encode_calldata(
+        abi, error_caller_contract.address, 123
+    )
+    hex_data = to_hex(revert_data)
+    exc = (
+        Web3RPCError({"code": 3, "message": "execution reverted", "data": hex_data})
+        if exc_kind == "rpc_dict"
+        else ContractCustomError(hex_data, data=hex_data)
+    )
+    provider = EthereumNodeProvider(network=ethereum.local)
+    mock_w3 = mock.MagicMock()
+    mock_w3.eth.estimate_gas.side_effect = exc
+    provider._web3 = mock_w3
+    with pytest.raises(CustomError) as err:
+        provider.estimate_gas_cost(nested_error_txn)
+
+    assert err.value.inputs == {"addr": error_caller_contract.address, "counter": 123}
 
 
 def test_get_virtual_machine_error_panic(eth_tester_provider, mocker):
