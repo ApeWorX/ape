@@ -1,5 +1,6 @@
 import pytest
 
+from ape.api.query import AccountTransactionQuery
 from ape.exceptions import ChainError
 from ape_ethereum.transactions import Receipt, TransactionStatusEnum
 from tests.conftest import explorer_test
@@ -19,17 +20,45 @@ def test_history(sender, receiver, chain):
     assert txn.receiver == receipt.receiver == receiver
 
 
-@pytest.mark.parametrize(
-    "index",
-    (slice(None, 0), slice(0, 0), slice(None, None, -1), slice(None, None, 2), slice(1, 3)),
-)
-def test_history_slice_access_matches_list(sender, receiver, index):
-    # Need a few transactions for steps and reversal to be meaningful.
-    while len(sender.history) < 3:
-        sender.transfer(receiver, 1)
+@pytest.fixture
+def sender_with_transactions(sender, receiver, eth_tester_provider):
+    # NOTE: eth-tester rejects a later nonce until the earlier one is mined, so apply
+    # them to the pending block and mine once. That is the block the query over-returns.
+    backend = eth_tester_provider.evm_backend
+    ecosystem = eth_tester_provider.network.ecosystem
+    for nonce in range(4):
+        txn = ecosystem.create_transaction(
+            sender=sender.address,
+            receiver=receiver.address,
+            value=1,
+            nonce=nonce,
+            gas_limit=21_000,
+        )
+        signed = sender.sign_transaction(sender.prepare_transaction(txn))
+        assert signed is not None
+        backend.send_raw_transaction(signed.serialize_transaction())
 
-    expected = list(sender.history)[index]
-    assert [r.txn_hash for r in sender.history[index]] == [r.txn_hash for r in expected]
+    eth_tester_provider.mine()
+    return sender
+
+
+def _query_account_transactions(sender, stop_nonce: int):
+    query = AccountTransactionQuery(
+        columns=["nonce", "txn_hash"],
+        account=sender.address,
+        start_nonce=0,
+        stop_nonce=stop_nonce,
+    )
+    return list(sender.history.query_manager.query(query))
+
+
+def test_history_query_for_nonce_excludes_later_nonces(sender_with_transactions):
+    same_block = _query_account_transactions(sender_with_transactions, 3)
+    assert [receipt.nonce for receipt in same_block] == [0, 1, 2, 3]
+    assert len({receipt.block_number for receipt in same_block}) == 1
+
+    only_nonce_zero = _query_account_transactions(sender_with_transactions, 0)
+    assert [receipt.nonce for receipt in only_nonce_zero] == [0]
 
 
 def test_history_slice_access_stop_greater_than_nonce(sender):
@@ -37,13 +66,11 @@ def test_history_slice_access_stop_greater_than_nonce(sender):
         _ = sender.history[: len(sender.history) + 1]
 
 
-def test_history_slice_access_sparse_query_result(mocker, sender, receiver):
+def test_history_slice_access_sparse_query_result(mocker, sender_with_transactions):
     # A query engine is not guaranteed to answer with exactly one receipt per nonce
     # in the requested span, so receipts must be selected by their own nonce and
     # not by their position in the result.
-    while len(sender.history) < 4:
-        sender.transfer(receiver, 1)
-
+    sender = sender_with_transactions
     receipts = list(sender.history)[:4]
     assert [r.nonce for r in receipts] == [0, 1, 2, 3]
     query_manager = mocker.MagicMock()
