@@ -150,7 +150,10 @@ data-aria-dark="Switch to auto color mode">
 <li><a class="reference internal" href="#events">Events</a></li>
 <li><a class="reference internal" href="#decoding-and-encoding-inputs">Decoding and Encoding Inputs</a></li>
 <li><a class="reference internal" href="#contract-interface-introspection">Contract Interface Introspection</a></li>
-<li><a class="reference internal" href="#multi-call-and-multi-transaction">Multi-Call and Multi-Transaction</a></li>
+<li><a class="reference internal" href="#multi-call-and-multi-transaction">Multi-Call and Multi-Transaction</a><ul>
+<li><a class="reference internal" href="#using-multicall-on-local-or-forked-networks">Using multicall on local or forked networks</a></li>
+</ul>
+</li>
 </ul>
 </div><div id="ethical-ad-placement" data-ea-publisher="readthedocs"></div></div>
   </aside>
@@ -664,6 +667,45 @@ Multicall allows you to group function calls and transactions into a single call
 </span></pre></div>
 </div>
 <p>When using <code class="docutils literal notranslate"><span class="pre">allowFailure=True</span></code> (the default), if a specific call in the multicall fails, the overall multicall will still succeed and the result for the failed call will be <code class="docutils literal notranslate"><span class="pre">None</span></code>. This is useful when you want to batch multiple calls together and don’t want the entire batch to fail if just one call fails.</p>
+<section id="using-multicall-on-local-or-forked-networks">
+<h3>Using multicall on local or forked networks<a class="headerlink" href="#using-multicall-on-local-or-forked-networks" title="Link to this heading">#</a></h3>
+<p>Multicall relies on the Multicall3 contract being deployed at its canonical address.
+A fresh local chain, such as <code class="docutils literal notranslate"><span class="pre">anvil</span></code> or a Hardhat node, does not have it, so using multicall there raises an <code class="docutils literal notranslate"><span class="pre">UnsupportedChainError</span></code>.
+Forks of chains where Multicall3 is already deployed, such as <code class="docutils literal notranslate"><span class="pre">ethereum:mainnet-fork</span></code>, work without any extra steps.</p>
+<p>To use multicall on a local network, or on a fork of a chain without Multicall3, call <code class="docutils literal notranslate"><span class="pre">multicall.BaseMulticall.inject()</span></code> after connecting.
+It writes the Multicall3 bytecode to the canonical address and marks the current chain as supported.
+<code class="docutils literal notranslate"><span class="pre">inject()</span></code> uses the provider’s <code class="docutils literal notranslate"><span class="pre">set_code</span></code> method, so it needs a provider that supports it, such as <code class="docutils literal notranslate"><span class="pre">ape-foundry</span></code> or <code class="docutils literal notranslate"><span class="pre">ape-hardhat</span></code>.
+The default <code class="docutils literal notranslate"><span class="pre">test</span></code> provider (EthTester) does not support it.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span data-line="1"><span class="kn">import</span><span class="w"> </span><span class="nn">ape</span>
+</span><span data-line="2"><span class="kn">from</span><span class="w"> </span><span class="nn">ape_ethereum</span><span class="w"> </span><span class="kn">import</span> <span class="n">multicall</span>
+</span><span data-line="3">
+</span><span data-line="4">
+</span><span data-line="5"><span class="k">def</span><span class="w"> </span><span class="nf">main</span><span class="p">():</span>
+</span><span data-line="6">    <span class="k">with</span> <span class="n">ape</span><span class="o">.</span><span class="n">networks</span><span class="o">.</span><span class="n">ethereum</span><span class="o">.</span><span class="n">local</span><span class="o">.</span><span class="n">use_provider</span><span class="p">(</span><span class="s2">"foundry"</span><span class="p">):</span>
+</span><span data-line="7">        <span class="c1"># Deploy Multicall3 to the local chain.</span>
+</span><span data-line="8">        <span class="n">multicall</span><span class="o">.</span><span class="n">BaseMulticall</span><span class="o">.</span><span class="n">inject</span><span class="p">()</span>
+</span><span data-line="9">
+</span><span data-line="10">        <span class="n">owner</span> <span class="o">=</span> <span class="n">ape</span><span class="o">.</span><span class="n">accounts</span><span class="o">.</span><span class="n">test_accounts</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+</span><span data-line="11">        <span class="n">token</span> <span class="o">=</span> <span class="n">ape</span><span class="o">.</span><span class="n">project</span><span class="o">.</span><span class="n">Token</span><span class="o">.</span><span class="n">deploy</span><span class="p">(</span><span class="n">sender</span><span class="o">=</span><span class="n">owner</span><span class="p">)</span>
+</span><span data-line="12">
+</span><span data-line="13">        <span class="n">call</span> <span class="o">=</span> <span class="n">multicall</span><span class="o">.</span><span class="n">Call</span><span class="p">()</span>
+</span><span data-line="14">        <span class="n">call</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">token</span><span class="o">.</span><span class="n">totalSupply</span><span class="p">)</span>
+</span><span data-line="15">        <span class="n">call</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">token</span><span class="o">.</span><span class="n">balanceOf</span><span class="p">,</span> <span class="n">owner</span><span class="p">)</span>
+</span><span data-line="16">        <span class="nb">print</span><span class="p">(</span><span class="nb">list</span><span class="p">(</span><span class="n">call</span><span class="p">()))</span>
+</span></pre></div>
+</div>
+<p>In tests, you can do the same thing with a fixture:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span data-line="1"><span class="kn">import</span><span class="w"> </span><span class="nn">pytest</span>
+</span><span data-line="2"><span class="kn">from</span><span class="w"> </span><span class="nn">ape_ethereum</span><span class="w"> </span><span class="kn">import</span> <span class="n">multicall</span>
+</span><span data-line="3">
+</span><span data-line="4">
+</span><span data-line="5"><span class="nd">@pytest</span><span class="o">.</span><span class="n">fixture</span><span class="p">(</span><span class="n">scope</span><span class="o">=</span><span class="s2">"session"</span><span class="p">)</span>
+</span><span data-line="6"><span class="k">def</span><span class="w"> </span><span class="nf">use_multicall</span><span class="p">():</span>
+</span><span data-line="7">    <span class="c1"># Request this fixture in any test that uses multicall.</span>
+</span><span data-line="8">    <span class="k">return</span> <span class="n">multicall</span><span class="o">.</span><span class="n">BaseMulticall</span><span class="o">.</span><span class="n">inject</span><span class="p">()</span>
+</span></pre></div>
+</div>
+</section>
 </section>
 </section>
 
