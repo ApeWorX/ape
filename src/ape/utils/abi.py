@@ -136,7 +136,13 @@ class StructParser:
 
             elif isinstance(value, (list, tuple)):
                 # NOTE: Args must be passed in correct order, and may themselves be structs.
-                return tuple(self._encode(m, v) for m, v in zip(_type.components, value))
+                #   A short sequence used to be passed through unchanged, because it did not
+                #   have to contain every component, and eth-abi rejected it. strict=True
+                #   rejects both a short sequence and extra values here, as encode_input does,
+                #   so a longer positional struct is not silently truncated.
+                return tuple(
+                    self._encode(m, v) for m, v in zip(_type.components, value, strict=True)
+                )
 
             else:
                 arg = [self._encode(m, getattr(value, m.name)) for m in _type.components if m.name]

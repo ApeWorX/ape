@@ -8,6 +8,7 @@ from ethpm_types.abi import ABIType, MethodABI
 
 from ape.exceptions import MissingStructFieldError
 from ape.types.address import AddressType
+from ape.utils.abi import create_struct
 
 ABI = MethodABI.model_validate(
     {
@@ -171,6 +172,26 @@ def _assert_encoded(ethereum, abi: MethodABI, value, canonical: str, encoded):
 _ROW_ABI = _method("useRow", _row_type("tuple[3]"))
 _ROW_CANONICAL = "(uint256,(uint256,uint256)[3])"
 _ENCODED_ROW = (1, _ENCODED_POINTS)
+
+
+def test_encode_calldata_struct_with_too_many_values(ethereum):
+    abi = _method("usePoint", ABIType(name="point", type="tuple", components=_POINT_FIELDS))
+    with pytest.raises(ValueError, match=r"zip\(\) argument 2 is longer than argument 1"):
+        ethereum.encode_calldata(abi, (1, 2, 3))
+
+
+def test_encode_calldata_struct_with_create_struct_values(ethereum):
+    point_structs = [create_struct("Point", _POINT_FIELDS, (x, y)) for x, y in _ENCODED_POINTS]
+    _assert_encoded(
+        ethereum,
+        _ROW_ABI,
+        {"id": 1, "cells": point_structs},
+        _ROW_CANONICAL,
+        _ENCODED_ROW,
+    )
+
+    row = create_struct("Row", _ROW_ABI.inputs[0].components, (1, point_structs))
+    _assert_encoded(ethereum, _ROW_ABI, row, _ROW_CANONICAL, _ENCODED_ROW)
 
 
 @pytest.mark.parametrize(
