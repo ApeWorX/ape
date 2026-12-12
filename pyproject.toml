@@ -61,10 +61,11 @@ dependencies = [
     "urllib3>=2.3,<3",
     "watchdog>=3.0,<4",
     # ** Dependencies maintained by Ethereum Foundation **
-    "eth-abi>=5.1.0,<7",
-    "eth-account>=0.11.3,<0.15",
     "eth-typing>=3.5.2,<7",
     "eth-utils>=2.1.0,<7",
+    # ** Dependencies maintained by ApeWorX (inherited from Ethereum Foundation) **
+    "eth-abi>=5.1.0,<7",
+    "eth-account>=0.11.3,<0.15",
     "hexbytes>=1.2.0,<3",
     "py-geth>=6.2.0,<8",
     "trie>=3.0.1,<5",  # Peer: stricter pin needed for uv support.
