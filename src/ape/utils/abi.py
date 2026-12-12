@@ -124,12 +124,7 @@ class StructParser:
         )
 
     def _encode(self, _type: ABIType, value: Any):
-        if (
-            _type.type == "tuple"
-            and _type.components
-            and all(m.name for m in _type.components)
-            and not isinstance(value, tuple)
-        ):
+        if _type.type == "tuple" and _type.components and all(m.name for m in _type.components):
             if isinstance(value, dict):
                 missing = [m.name or "" for m in _type.components if m.name not in value]
                 if missing:
@@ -140,9 +135,8 @@ class StructParser:
                 return tuple(self._encode(m, value[m.name]) for m in _type.components)
 
             elif isinstance(value, (list, tuple)):
-                # NOTE: Args must be passed in correct order. They are left as given,
-                #   since a sequence does not have to contain every component.
-                return tuple(value)
+                # NOTE: Args must be passed in correct order, and may themselves be structs.
+                return tuple(self._encode(m, v) for m, v in zip(_type.components, value))
 
             else:
                 arg = [self._encode(m, getattr(value, m.name)) for m in _type.components if m.name]
