@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from click.testing import CliRunner
+from ethpm_types.abi import MethodABI
 
 import ape
 from ape.logging import LogLevel, logger
@@ -42,6 +43,20 @@ SHARED_CONTRACTS_FOLDER = FUNCTIONAL_TESTS_FOLDER / "data" / "contracts"
 
 EXPECTED_MYSTRUCT_C = 244
 """Hardcoded everywhere in contracts."""
+
+
+def make_method_abi(name: str, inputs=None, outputs=None) -> MethodABI:
+    inputs = inputs or []
+    outputs = outputs or []
+    return MethodABI.model_validate(
+        {
+            "type": "function",
+            "name": name,
+            "stateMutability": "nonpayable",
+            "inputs": inputs,
+            "outputs": outputs,
+        }
+    )
 
 
 def pytest_addoption(parser):
