@@ -45,7 +45,14 @@ from ape.types.events import ContractLog
 from ape.types.gas import AutoGasLimit, GasLimit
 from ape.types.signatures import TransactionSignature
 from ape.types.units import CurrencyValueComparable
-from ape.utils.abi import LogInputABICollection, Struct, StructParser, is_array, returns_array
+from ape.utils.abi import (
+    LogInputABICollection,
+    Struct,
+    StructParser,
+    is_array,
+    returns_array,
+    strip_array_dimension,
+)
 from ape.utils.basemodel import _assert_not_ipython_check, only_raise_attribute_error
 from ape.utils.misc import (
     DEFAULT_LIVE_NETWORK_BASE_FEE_MULTIPLIER,
@@ -705,15 +712,12 @@ class Ethereum(EcosystemAPI):
     def _python_type_for_abi_type(self, abi_type: ABIType) -> type | Sequence:
         # NOTE: An array can be an array of tuples, so we start with an array check
         if str(abi_type.type).endswith("]"):
-            # remove one layer of the potential onion of array
-            abi_type_str = str(abi_type.type)
-            last_bracket_pos = abi_type_str.rfind("[")
-            new_type = abi_type_str[:last_bracket_pos] if last_bracket_pos != -1 else abi_type_str
-
-            # create a new type with the inner type of array
-            new_abi_type = ABIType(type=new_type, **abi_type.model_dump(exclude={"type"}))
             # NOTE: type for static and dynamic array is a single item list
             # containing the type of the array
+            new_abi_type = ABIType(
+                type=strip_array_dimension(str(abi_type.type)),
+                **abi_type.model_dump(exclude={"type"}),
+            )
             return [self._python_type_for_abi_type(new_abi_type)]
 
         if abi_type.components is not None:
@@ -876,7 +880,7 @@ class Ethereum(EcosystemAPI):
             return CurrencyValueComparable(value)
 
         elif isinstance(output_type, str) and is_array(output_type):
-            sub_type = "[".join(output_type.split("[")[:-1])
+            sub_type = strip_array_dimension(output_type)
 
             if not isinstance(value, (list, tuple)):
                 value = (value,)
@@ -1094,7 +1098,7 @@ class Ethereum(EcosystemAPI):
                     converted_arguments[key] = self.decode_address(value)
 
                 elif is_array(_type):
-                    sub_type = "[".join(_type.split("[")[:-1])
+                    sub_type = strip_array_dimension(_type)
                     converted_arguments[key] = (
                         [self.decode_address(v) for v in value] if sub_type == "address" else value
                     )
@@ -1631,7 +1635,7 @@ def parse_type(type_: dict[str, Any]) -> str | tuple | list:
     if "tuple" not in type_["type"]:
         return type_["type"]
 
-    result: str | tuple | list = tuple([parse_type(c) for c in type_["components"]])
+    result: tuple | list = tuple([parse_type(c) for c in type_["components"]])
 
     # Nest once per array dimension, e.g. ``tuple[2][3]`` -> ``[[(...)]]``.
     for _ in range(str(type_["type"]).count("[")):

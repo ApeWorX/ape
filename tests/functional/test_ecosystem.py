@@ -3,6 +3,7 @@ import re
 from typing import Any, ClassVar, cast
 
 import pytest
+from eth_abi import encode
 from eth_pydantic_types import HexBytes, HexBytes32
 from eth_typing import HexAddress, HexStr
 from ethpm_types import ContractType, ErrorABI
@@ -32,6 +33,7 @@ from ape_ethereum.transactions import (
     StaticFeeTransaction,
     TransactionType,
 )
+from tests.conftest import make_method_abi
 
 LOG = {
     "removed": False,
@@ -49,20 +51,6 @@ LOG = {
     ],
 }
 CUSTOM_ECOSYSTEM_NAME = "custom-ecosystem"
-
-
-def make_method_abi(name: str, inputs=None, outputs=None) -> MethodABI:
-    inputs = inputs or []
-    outputs = outputs or []
-    return MethodABI.model_validate(
-        {
-            "type": "function",
-            "name": name,
-            "stateMutability": "nonpayable",
-            "inputs": inputs,
-            "outputs": outputs,
-        }
-    )
 
 
 @pytest.fixture
@@ -274,6 +262,138 @@ def test_encode_calldata_nested_structs(ethereum):
         "000000000000b97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"
     )
     assert actual == expected
+
+
+def _point_array(name: str, array_type: str) -> ABIType:
+    return ABIType(
+        name=name,
+        type=array_type,
+        components=[
+            ABIType(name="x", type="uint256"),
+            ABIType(name="y", type="uint256"),
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "array_type,canonical,value,encoded",
+    [
+        (
+            "tuple[3]",
+            "(uint256,uint256)[3]",
+            [{"x": 1, "y": 2}, {"x": 3, "y": 4}, {"x": 5, "y": 6}],
+            [(1, 2), (3, 4), (5, 6)],
+        ),
+        (
+            "tuple[2][3]",
+            "(uint256,uint256)[2][3]",
+            [
+                [{"x": 1, "y": 2}, {"x": 3, "y": 4}],
+                [{"x": 5, "y": 6}, {"x": 7, "y": 8}],
+                [{"x": 9, "y": 10}, {"x": 11, "y": 12}],
+            ],
+            [[(1, 2), (3, 4)], [(5, 6), (7, 8)], [(9, 10), (11, 12)]],
+        ),
+        (
+            "tuple[][]",
+            "(uint256,uint256)[][]",
+            [[{"x": 1, "y": 2}, {"x": 3, "y": 4}], [{"x": 5, "y": 6}]],
+            [[(1, 2), (3, 4)], [(5, 6)]],
+        ),
+        (
+            "tuple[2][]",
+            "(uint256,uint256)[2][]",
+            [[{"x": 1, "y": 2}, {"x": 3, "y": 4}]],
+            [[(1, 2), (3, 4)]],
+        ),
+        (
+            "tuple[1][2][3]",
+            "(uint256,uint256)[1][2][3]",
+            [[[{"x": 1, "y": 2}], [{"x": 3, "y": 4}]]] * 3,
+            [[[(1, 2)], [(3, 4)]]] * 3,
+        ),
+    ],
+)
+def test_encode_calldata_struct_array(ethereum, array_type, canonical, value, encoded):
+    abi = make_method_abi("grid", inputs=[_point_array("grid", array_type)])
+    assert abi.inputs[0].canonical_type == canonical
+    assert ethereum.encode_calldata(abi, value) == HexBytes(encode([canonical], [encoded]))
+
+
+@pytest.mark.parametrize(
+    "array_type,canonical,encoded",
+    [
+        ("tuple[3]", "(uint256,uint256)[3]", [(1, 2), (3, 4), (5, 6)]),
+        (
+            "tuple[2][3]",
+            "(uint256,uint256)[2][3]",
+            [[(1, 2), (3, 4)], [(5, 6), (7, 8)], [(9, 10), (11, 12)]],
+        ),
+        (
+            "tuple[][]",
+            "(uint256,uint256)[][]",
+            [[(1, 2), (3, 4)], [(5, 6)]],
+        ),
+        ("tuple[][]", "(uint256,uint256)[][]", [[], [(1, 2)]]),
+        (
+            "tuple[1][2][3]",
+            "(uint256,uint256)[1][2][3]",
+            [[[(1, 2)], [(3, 4)]]] * 3,
+        ),
+    ],
+)
+def test_decode_returndata_struct_array(ethereum, array_type, canonical, encoded):
+    abi = make_method_abi("grid", outputs=[_point_array("", array_type)])
+    actual = ethereum.decode_returndata(abi, encode([canonical], [encoded]))
+    assert actual[0] == encoded
+
+
+@pytest.mark.parametrize(
+    "array_type,canonical,encoded",
+    [
+        (
+            "tuple[2][3]",
+            "(uint256,uint256)[2][3]",
+            [[(1, 2), (3, 4)], [(5, 6), (7, 8)], [(9, 10), (11, 12)]],
+        ),
+        ("tuple[][]", "(uint256,uint256)[][]", [[], [(1, 2)]]),
+    ],
+)
+def test_decode_returndata_struct_array_with_other_outputs(
+    ethereum, array_type, canonical, encoded
+):
+    abi = make_method_abi(
+        "grid",
+        outputs=[ABIType(name="", type="uint256"), _point_array("", array_type)],
+    )
+    raw = encode(["uint256", canonical], [42, encoded])
+    actual = ethereum.decode_returndata(abi, raw)
+    assert actual[0] == 42
+    assert actual[1] == encoded
+
+
+@pytest.mark.parametrize(
+    "array_type,canonical,encoded",
+    [
+        ("tuple[3]", "(uint256,uint256)[3]", [(1, 2), (3, 4), (5, 6)]),
+        (
+            "tuple[2][3]",
+            "(uint256,uint256)[2][3]",
+            [[(1, 2), (3, 4)], [(5, 6), (7, 8)], [(9, 10), (11, 12)]],
+        ),
+    ],
+)
+def test_decode_returndata_struct_with_struct_array_field(ethereum, array_type, canonical, encoded):
+    grid = ABIType(
+        name="",
+        type="tuple",
+        components=[ABIType(name="id", type="uint256"), _point_array("cells", array_type)],
+    )
+    abi = make_method_abi("grid", outputs=[grid])
+    outer = f"(uint256,{canonical})"
+    actual = ethereum.decode_returndata(abi, encode([outer], [(99, encoded)]))
+    assert actual[0].id == 99
+    assert actual[0].cells == encoded
 
 
 def test_block_handles_snake_case_parent_hash(eth_tester_provider, sender, receiver):
@@ -767,17 +887,12 @@ def test_encode_blueprint_contract(ethereum, project):
     ],
 )
 def test_parse_type_struct_array(type_, expected):
-    """
-    One level of nesting per array dimension, else decoding a multi-dimensional
-    struct array zips the wrong things together.
-    """
     abi_type = {
         "name": "grid",
         "type": type_,
-        "internalType": f"struct Multi.Point{type_[len('tuple') :]}",
         "components": [
-            {"name": "x", "type": "uint256", "internalType": "uint256"},
-            {"name": "y", "type": "uint256", "internalType": "uint256"},
+            {"name": "x", "type": "uint256"},
+            {"name": "y", "type": "uint256"},
         ],
     }
     assert parse_type(abi_type) == expected

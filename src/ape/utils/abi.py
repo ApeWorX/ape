@@ -68,7 +68,7 @@ def is_array(abi_type: str | ABIType) -> bool:
     return ARRAY_PATTERN.match(str(abi_type)) is not None
 
 
-def _strip_array_dimension(abi_type: str) -> str:
+def strip_array_dimension(abi_type: str) -> str:
     """
     Remove the outer-most array dimension from an ABI type, e.g. ``tuple[2][3]``
     (an array of 3 ``tuple[2]``) becomes ``tuple[2]`` and ``tuple[3]`` becomes ``tuple``.
@@ -167,7 +167,7 @@ class StructParser:
             and len(_type.components or []) > 0
         ):
             item_type_data = _type.model_dump()
-            item_type_data["type"] = _strip_array_dimension(str(_type.type))
+            item_type_data["type"] = strip_array_dimension(str(_type.type))
             item_type = ABIType(**item_type_data)
             return [self._encode(item_type, v) for v in value]
 
@@ -210,7 +210,7 @@ class StructParser:
             return values
 
         elif has_array_of_tuples_return:
-            item_type_str = _strip_array_dimension(str(_types[0].type))
+            item_type_str = strip_array_dimension(str(_types[0].type))
             data = {
                 **_types[0].model_dump(),
                 "type": item_type_str,
@@ -231,7 +231,7 @@ class StructParser:
                     type_str = str(output_type.type)
                     if type_str.partition("[")[0] == "tuple":
                         # Either an array of structs or nested structs.
-                        item_type_str = _strip_array_dimension(type_str)
+                        item_type_str = strip_array_dimension(type_str)
                         item_type_data = {
                             **output_type.model_dump(),
                             "type": item_type_str,
@@ -265,18 +265,12 @@ class StructParser:
         return return_values
 
     def _decode_array(self, item_type: ABIType, values: Sequence) -> list:
+        # NOTE: Empty inner arrays stay []; decoding them hits the unwrap in decode_returndata.
         item_is_array = is_array(item_type.type)
-        decoded: list = []
-        for value in values:
-            if item_is_array and not value:
-                # An empty inner array, e.g. a row of ``tuple[][]``. NOTE: decoding it
-                # instead hits the "only returned an empty list" case, which wraps it
-                # for `decode_returndata()` to unwrap at the top level.
-                decoded.append([])
-            else:
-                decoded.append(self._decode([item_type], [value]))
-
-        return decoded
+        return [
+            [] if item_is_array and not value else self._decode([item_type], [value])
+            for value in values
+        ]
 
     def _create_struct(self, out_abi: ABIType, out_value: Any) -> Any | None:
         if not out_abi.components or not out_value[0]:
@@ -303,19 +297,13 @@ class StructParser:
                 new_value = self._create_struct(component, (value,))
                 parsed_values.append(new_value)
             elif is_array(component.type) and "tuple" in component.type and component.components:
-                dimensions = str(component.type).count("[")
-                new_value = self._decode_struct_array(component, value, dimensions)
-                parsed_values.append(new_value)
+                item_type_data = component.model_dump()
+                item_type_data["type"] = strip_array_dimension(str(component.type))
+                parsed_values.append(self._decode_array(ABIType(**item_type_data), value))
             else:
                 parsed_values.append(value)
 
         return parsed_values
-
-    def _decode_struct_array(self, component: ABIType, values, dimensions: int) -> list:
-        if dimensions > 1:
-            return [self._decode_struct_array(component, v, dimensions - 1) for v in values]
-
-        return [self._decode(component.components or [], v) for v in values]
 
 
 def is_struct(outputs: ABIType | Sequence[ABIType]) -> bool:
@@ -560,7 +548,7 @@ class LogInputABICollection:
             return HexBytes(value)
 
         elif isinstance(value, (list, tuple)) and is_array(abi_type):
-            sub_type = "[".join(abi_type.split("[")[:-1])
+            sub_type = strip_array_dimension(abi_type)
             if sub_type == "bytes32":
                 return [HexBytes(v) for v in value]
 
