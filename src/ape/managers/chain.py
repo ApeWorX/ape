@@ -453,9 +453,9 @@ class AccountHistory(BaseInterfaceModel):
         if not nonces:
             return []  # nothing to query, including a stop of 0
 
-        # NOTE: The query takes an ascending, inclusive nonce range. Pass `step`
-        #       through, including a negative step, so an engine that honours it can
-        #       skip. Do not rebuild the result by nonce.
+        # NOTE: The query takes an ascending, inclusive nonce range and `step` is
+        #       passed through as given. The default engine ignores `step`, so a
+        #       negative step still returns ascending results, as on main.
         return cast(
             list[ReceiptAPI],
             list(
