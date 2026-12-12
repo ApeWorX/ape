@@ -212,7 +212,7 @@ data-aria-dark="Switch to auto color mode">
 <p>Your plugin project can be any type of python project, so long as its package name starts with <code class="docutils literal notranslate"><span class="pre">ape-</span></code> (such as <code class="docutils literal notranslate"><span class="pre">ape-ethereum</span></code>).
 The module and plugin directory names must start with <code class="docutils literal notranslate"><span class="pre">ape_</span></code> (such as <code class="docutils literal notranslate"><span class="pre">ape_ethereum</span></code>).
 To create an <code class="docutils literal notranslate"><span class="pre">ape</span></code> plugin, implement one or more API classes from the <code class="docutils literal notranslate"><span class="pre">ape.api</span></code> namespace and/or add key
-<code class="docutils literal notranslate"><span class="pre">ape_cli_subcommands</span></code> to your entry-points list in your project’s <code class="docutils literal notranslate"><span class="pre">setup.py</span></code>, depending on what type of plugin you want to create.
+<code class="docutils literal notranslate"><span class="pre">ape_cli_subcommands</span></code> to your entry-points list in your project’s <code class="docutils literal notranslate"><span class="pre">setup.py</span></code> (or <code class="docutils literal notranslate"><span class="pre">pyproject.toml</span></code>), depending on what type of plugin you want to create.
 This guide is intended to assist in both of those use cases.</p>
 <p>The following is a list of example plugins to use as a reference when developing plugins:</p>
 <ul class="simple">
@@ -311,6 +311,13 @@ To create a CLI plugin, create any type of <code class="docutils literal notrans
 </span><span data-line="9"><span class="o">...</span>
 </span></pre></div>
 </div>
+<p>If your project uses <code class="docutils literal notranslate"><span class="pre">pyproject.toml</span></code> instead of <code class="docutils literal notranslate"><span class="pre">setup.py</span></code>, declare the same entry-point in the <code class="docutils literal notranslate"><span class="pre">project.entry-points.ape_cli_subcommands</span></code> table:</p>
+<p><code class="docutils literal notranslate"><span class="pre">pyproject.toml</span></code>:</p>
+<div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span data-line="1"><span class="k">[project.entry-points.ape_cli_subcommands]</span>
+</span><span data-line="2"><span class="n">ape_myplugin</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"ape_myplugin._cli:cli"</span>
+</span></pre></div>
+</div>
+<p>Ape names the command after the entry-point, without the <code class="docutils literal notranslate"><span class="pre">ape_</span></code> prefix and with underscores turned into dashes, so the entry-point above adds the command <code class="docutils literal notranslate"><span class="pre">ape</span> <span class="pre">myplugin</span></code>.</p>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
 <p>Typically, a <code class="docutils literal notranslate"><span class="pre">_cli.py</span></code> module is used instead of a <code class="docutils literal notranslate"><span class="pre">__init__.py</span></code> module for the location of the Click CLI group because it is logically separate from the Python module loading process.</p>

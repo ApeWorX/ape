@@ -431,11 +431,17 @@ More information about configuring Ape (in general) can be found <a class="refer
 </span><span data-line="5"><span class="w">       </span><span class="nt">ecosystem</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">shibarium</span><span class="w">            </span><span class="c1"># The ecosystem name, can either be new or an existing</span>
 </span><span data-line="6"><span class="w">       </span><span class="nt">base_ecosystem_plugin</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">polygon</span><span class="w">  </span><span class="c1"># The ecosystem base-class, defaults to the default ecosystem</span>
 </span><span data-line="7"><span class="w">       </span><span class="nt">default_provider</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">node</span><span class="w">          </span><span class="c1"># Default is the generic node provider</span>
-</span><span data-line="8"><span class="w">       </span><span class="nt">block_time</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">2</span><span class="w">                   </span><span class="c1"># Block time in seconds (optional)</span>
-</span><span data-line="9"><span class="w">       </span><span class="nt">transaction_type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0</span><span class="w">             </span><span class="c1"># Default transaction type (optional)</span>
-</span><span data-line="10"><span class="w">       </span><span class="nt">gas_limit</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">30000000</span><span class="w">             </span><span class="c1"># Default gas limit (optional)</span>
+</span><span data-line="8">
+</span><span data-line="9"><span class="c1"># Network properties, such as the block time, go under the ecosystem key (optional).</span>
+</span><span data-line="10"><span class="nt">shibarium</span><span class="p">:</span>
+</span><span data-line="11"><span class="w">  </span><span class="nt">mainnet</span><span class="p">:</span>
+</span><span data-line="12"><span class="w">    </span><span class="nt">block_time</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">2</span><span class="w">                      </span><span class="c1"># Block time in seconds</span>
+</span><span data-line="13"><span class="w">    </span><span class="nt">default_transaction_type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0</span><span class="w">        </span><span class="c1"># Default transaction type</span>
+</span><span data-line="14"><span class="w">    </span><span class="nt">gas_limit</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">30000000</span><span class="w">                </span><span class="c1"># Default gas limit</span>
 </span></pre></div>
 </div>
+<p>Network properties, such as <code class="docutils literal notranslate"><span class="pre">block_time</span></code>, <code class="docutils literal notranslate"><span class="pre">default_transaction_type</span></code> and <code class="docutils literal notranslate"><span class="pre">gas_limit</span></code>, are not read from the <code class="docutils literal notranslate"><span class="pre">networks.custom</span></code> entry.
+Set them under the ecosystem key instead, as shown above and explained in <a class="reference external" href="#block-time-transaction-type-and-more-config">this section</a>.</p>
 <p>The following paragraphs explain the different parameters of the custom network config.</p>
 <p><strong>name</strong>: The <code class="docutils literal notranslate"><span class="pre">name</span></code> of the network is the same identifier you use in the network triplet for the “network” (second) section.
 Read more on the network option <a class="reference external" href="#selecting-a-network">here</a>.</p>
