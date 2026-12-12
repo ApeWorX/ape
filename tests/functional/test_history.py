@@ -1,3 +1,6 @@
+import pytest
+
+from ape.exceptions import ChainError
 from ape_ethereum.transactions import Receipt, TransactionStatusEnum
 from tests.conftest import explorer_test
 
@@ -14,6 +17,54 @@ def test_history(sender, receiver, chain):
     txn = transactions_from_cache[-1]
     assert txn.sender == receipt.sender == sender
     assert txn.receiver == receipt.receiver == receiver
+
+
+@pytest.fixture
+def sender_with_transactions(sender, receiver, eth_tester_provider):
+    # NOTE: eth-tester rejects a later nonce until the earlier one is mined, so apply
+    # them to the pending block and mine once. That is the block the query over-returns.
+    backend = eth_tester_provider.evm_backend
+    ecosystem = eth_tester_provider.network.ecosystem
+    for nonce in range(4):
+        txn = ecosystem.create_transaction(
+            sender=sender.address,
+            receiver=receiver.address,
+            value=1,
+            nonce=nonce,
+            gas_limit=21_000,
+        )
+        signed = sender.sign_transaction(sender.prepare_transaction(txn))
+        assert signed is not None
+        backend.send_raw_transaction(signed.serialize_transaction())
+
+    eth_tester_provider.mine()
+    return sender
+
+
+def test_history_query_for_nonce_excludes_later_nonces(
+    sender_with_transactions, eth_tester_provider
+):
+    sender = sender_with_transactions
+    same_block = list(eth_tester_provider.get_transactions_by_account_nonce(sender.address, 0, 3))
+    assert [receipt.nonce for receipt in same_block] == [0, 1, 2, 3]
+    assert len({receipt.block_number for receipt in same_block}) == 1
+
+    only_nonce_zero = list(
+        eth_tester_provider.get_transactions_by_account_nonce(sender.address, 0, 0)
+    )
+    assert [receipt.nonce for receipt in only_nonce_zero] == [0]
+
+
+def test_history_slice_access_stop_greater_than_nonce(sender):
+    with pytest.raises(ChainError, match="cannot be greater than account's current nonce"):
+        _ = sender.history[: len(sender.history) + 1]
+
+
+@pytest.mark.parametrize("index", (slice(None, 0), slice(0, 0), slice(1, 3)))
+def test_history_slice_access_matches_list(sender_with_transactions, index):
+    sender = sender_with_transactions
+    expected = list(sender.history)[index]
+    assert [r.txn_hash for r in sender.history[index]] == [r.txn_hash for r in expected]
 
 
 def test_history_from_fresh_session(sender, receiver, chain):
