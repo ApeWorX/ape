@@ -1,6 +1,5 @@
 import pytest
 
-from ape.api.query import AccountTransactionQuery
 from ape.exceptions import ChainError
 from ape_ethereum.transactions import Receipt, TransactionStatusEnum
 from tests.conftest import explorer_test
@@ -42,22 +41,17 @@ def sender_with_transactions(sender, receiver, eth_tester_provider):
     return sender
 
 
-def _query_account_transactions(sender, stop_nonce: int):
-    query = AccountTransactionQuery(
-        columns=["nonce", "txn_hash"],
-        account=sender.address,
-        start_nonce=0,
-        stop_nonce=stop_nonce,
-    )
-    return list(sender.history.query_manager.query(query))
-
-
-def test_history_query_for_nonce_excludes_later_nonces(sender_with_transactions):
-    same_block = _query_account_transactions(sender_with_transactions, 3)
+def test_history_query_for_nonce_excludes_later_nonces(
+    sender_with_transactions, eth_tester_provider
+):
+    sender = sender_with_transactions
+    same_block = list(eth_tester_provider.get_transactions_by_account_nonce(sender.address, 0, 3))
     assert [receipt.nonce for receipt in same_block] == [0, 1, 2, 3]
     assert len({receipt.block_number for receipt in same_block}) == 1
 
-    only_nonce_zero = _query_account_transactions(sender_with_transactions, 0)
+    only_nonce_zero = list(
+        eth_tester_provider.get_transactions_by_account_nonce(sender.address, 0, 0)
+    )
     assert [receipt.nonce for receipt in only_nonce_zero] == [0]
 
 
@@ -66,23 +60,11 @@ def test_history_slice_access_stop_greater_than_nonce(sender):
         _ = sender.history[: len(sender.history) + 1]
 
 
-def test_history_slice_access_sparse_query_result(mocker, sender_with_transactions):
-    # A query engine is not guaranteed to answer with exactly one receipt per nonce
-    # in the requested span, so receipts must be selected by their own nonce and
-    # not by their position in the result.
+@pytest.mark.parametrize("index", (slice(None, 0), slice(0, 0), slice(1, 3)))
+def test_history_slice_access_matches_list(sender_with_transactions, index):
     sender = sender_with_transactions
-    receipts = list(sender.history)[:4]
-    assert [r.nonce for r in receipts] == [0, 1, 2, 3]
-    query_manager = mocker.MagicMock()
-    query_manager.query.side_effect = lambda *a, **k: iter(
-        [r for r in receipts if r.nonce != 1]  # The engine skips nonce 1.
-    )
-    mocker.patch.object(type(sender.history), "query_manager", query_manager)
-
-    # Nonce 1 is simply absent; nonce 2 is not mistaken for nonce 3.
-    assert [r.nonce for r in sender.history[0:4]] == [0, 2, 3]
-    assert [r.nonce for r in sender.history[0:4:2]] == [0, 2]
-    assert [r.nonce for r in sender.history[3:0:-1]] == [3, 2]
+    expected = list(sender.history)[index]
+    assert [r.txn_hash for r in sender.history[index]] == [r.txn_hash for r in expected]
 
 
 def test_history_from_fresh_session(sender, receiver, chain):

@@ -448,13 +448,15 @@ class AccountHistory(BaseInterfaceModel):
                 f"'stop={indices.stop}' cannot be greater than account's current nonce ({length})."
             )
 
-        nonces = range(*indices.indices(length))
+        start, stop, step = indices.indices(length)
+        nonces = range(start, stop, step)
         if not nonces:
-            return []  # nothing to query
+            return []  # nothing to query, including a stop of 0
 
-        # NOTE: The query takes an ascending, inclusive nonce range, so ask for the
-        #       span the slice covers and then apply the slice's step and direction.
-        receipts = cast(
+        # NOTE: The query takes an ascending, inclusive nonce range. Pass `step`
+        #       through, including a negative step, so an engine that honours it can
+        #       skip. Do not rebuild the result by nonce.
+        return cast(
             list[ReceiptAPI],
             list(
                 self.query_manager.query(
@@ -463,15 +465,11 @@ class AccountHistory(BaseInterfaceModel):
                         account=self.address,
                         start_nonce=min(nonces[0], nonces[-1]),
                         stop_nonce=max(nonces[0], nonces[-1]),
+                        step=step,
                     )
                 )
             ),
         )
-        # NOTE: Select by each receipt's own nonce: an engine may answer with gaps,
-        #       duplicates, or extras, so positions in the result are not nonces.
-        #       Nonces the engine did not answer for are skipped.
-        receipts_by_nonce = {r.nonce: r for r in receipts if r.nonce is not None}
-        return [receipts_by_nonce[n] for n in nonces if n in receipts_by_nonce]
 
     def append(self, receipt: ReceiptAPI):
         """
