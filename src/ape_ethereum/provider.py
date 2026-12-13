@@ -1807,6 +1807,7 @@ class EthereumNodeProvider(Web3Provider, ABC):
 
 
 def _raise_sync_ws_unsupported():
+    # TODO: Remove once `ProviderAPI` can support async WebSocketProvider in v0.9
     raise ProviderError(
         "Connecting over websockets requires `web3<8`, as web3.py v8 removed the "
         "synchronous websocket provider. Use an HTTP or IPC endpoint instead."
