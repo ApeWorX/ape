@@ -442,26 +442,20 @@ class AccountHistory(BaseInterfaceModel):
 
     @__getitem__.register
     def __getitem_slice(self, indices: slice) -> list[ReceiptAPI]:
-        start, stop, step = (
-            indices.start or 0,
-            indices.stop or len(self),
-            indices.step or 1,
-        )
-
-        if start < 0:
-            start += len(self)
-
-        if stop < 0:
-            stop += len(self)
-
-        elif stop > len(self):
+        length = len(self)
+        if indices.stop is not None and indices.stop > length:
             raise ChainError(
-                f"'stop={stop}' cannot be greater than account's current nonce ({len(self)})."
+                f"'stop={indices.stop}' cannot be greater than account's current nonce ({length})."
             )
 
-        if stop <= start:
-            return []  # nothing to query
+        start, stop, step = indices.indices(length)
+        nonces = range(start, stop, step)
+        if not nonces:
+            return []  # nothing to query, including a stop of 0
 
+        # NOTE: The query takes an ascending, inclusive nonce range and `step` is
+        #       passed through as given. The default engine ignores `step`, so a
+        #       negative step still returns ascending results, as on main.
         return cast(
             list[ReceiptAPI],
             list(
@@ -469,8 +463,8 @@ class AccountHistory(BaseInterfaceModel):
                     AccountTransactionQuery(
                         columns=list(ReceiptAPI.__pydantic_fields__),
                         account=self.address,
-                        start_nonce=start,
-                        stop_nonce=stop - 1,
+                        start_nonce=min(nonces[0], nonces[-1]),
+                        stop_nonce=max(nonces[0], nonces[-1]),
                         step=step,
                     )
                 )
