@@ -541,6 +541,13 @@ class ProviderError(ApeException):
     """
 
 
+class RateLimitRetryError(ProviderError):
+    """
+    Raised when a request is still being rate-limited (or the service is still
+    unavailable) after exhausting all of its retries.
+    """
+
+
 class BlockNotFoundError(ProviderError):
     """
     Raised when unable to find a block.

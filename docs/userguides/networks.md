@@ -432,6 +432,46 @@ node:
 When using `User-Agent`, it will not override Ape's default `User-Agent` nor will each layer override each-other's.
 Instead, they are carefully appended to each other, allowing you to have a very customizable `User-Agent`.
 
+## Rate Limits and Retries
+
+RPC services often reject requests when you go over your plan's rate limit (HTTP `429 Too Many Requests`) or when they are briefly overloaded (HTTP `503 Service Unavailable`).
+Ape automatically retries those requests with exponential backoff and jitter, and waits at least as long as the `Retry-After` response header asks (up to `max_retry_delay`).
+This covers requests made through `provider.make_request()`, as well as direct `provider.web3.eth.*` calls (including sending transactions) and batch requests made over HTTP.
+Once the retries run out, Ape raises `RateLimitRetryError`.
+
+Configure retrying using the `retry` key of your provider's config, such as the `node` provider (all delays are in milliseconds):
+
+```yaml
+node:
+  retry:
+    max_retries: 10        # Retries after the first attempt. Use 0 to disable retrying.
+    min_retry_delay: 1000  # The first retry waits this long...
+    retry_backoff_factor: 2  # ...and each one after that waits this many times longer...
+    max_retry_delay: 30000  # ...up to this limit (this also caps `Retry-After`).
+    retry_jitter: 250      # Up to this much random time is added to each wait.
+    retry_status_codes: [429, 503]
+    respect_retry_after: true
+```
+
+```{note}
+Provider plugins, such as `ape-infura`, may ship defaults that suit their service.
+Any setting you configure still takes precedence.
+```
+
+Plugin developers can supply those defaults by declaring a `retry` field on the plugin's config class, with no other code required:
+
+```python
+from ape.api import PluginConfig
+from ape.utils import RetrySettings
+
+
+class MyProviderConfig(PluginConfig):
+    retry: RetrySettings = RetrySettings(max_retries=5, min_retry_delay=500)
+```
+
+Plugins that create their own `web3` instance should use `ape_ethereum.retry.RetryingHTTPProvider(uri, retry_settings=self.retry_settings)` as their HTTP provider so that direct `web3` calls are retried the same way.
+To use the same logic anywhere else, such as when connecting a websocket, use `ape.utils.rpc.request_with_retry()` (or `RetrySettings.call()`).
+
 ## Local Network
 
 The default network in Ape is the local network (keyword `"local"`).
