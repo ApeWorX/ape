@@ -528,7 +528,7 @@ class NetworkManager(BaseManager, ExtraAttributesMixin):
             )
             custom_ecosystems[ecosystem_name] = ecosystem_cls
 
-        self._bad_custom_ecosystems = bad_ecosystems
+        NetworkManager._bad_custom_ecosystems = bad_ecosystems
         return custom_ecosystems
 
     def _check_bad_custom_ecosystem(self, ecosystem_name: str):
