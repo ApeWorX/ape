@@ -124,32 +124,28 @@ class StructParser:
         )
 
     def _encode(self, _type: ABIType, value: Any):
-        if (
-            _type.type == "tuple"
-            and _type.components
-            and all(m.name for m in _type.components)
-            and not isinstance(value, tuple)
-        ):
+        if _type.type == "tuple" and _type.components and all(m.name for m in _type.components):
             if isinstance(value, dict):
                 missing = [m.name or "" for m in _type.components if m.name not in value]
                 if missing:
                     raise MissingStructFieldError(missing)
 
-                return tuple(
-                    (
-                        self._encode(m, value[m.name])
-                        if isinstance(value[m.name], dict)
-                        else value[m.name]
-                    )
-                    for m in _type.components
-                )
+                # NOTE: Recurse into every component: a component may itself be a
+                #   struct or an array of structs.
+                return tuple(self._encode(m, value[m.name]) for m in _type.components)
 
             elif isinstance(value, (list, tuple)):
-                # NOTE: Args must be passed in correct order.
-                return tuple(value)
+                # NOTE: Args must be passed in correct order, and may themselves be structs.
+                #   A short sequence used to be passed through unchanged, because it did not
+                #   have to contain every component, and eth-abi rejected it. strict=True
+                #   rejects both a short sequence and extra values here, as encode_input does,
+                #   so a longer positional struct is not silently truncated.
+                return tuple(
+                    self._encode(m, v) for m, v in zip(_type.components, value, strict=True)
+                )
 
             else:
-                arg = [getattr(value, m.name) for m in _type.components if m.name]
+                arg = [self._encode(m, getattr(value, m.name)) for m in _type.components if m.name]
                 return tuple(arg)
 
         elif (
