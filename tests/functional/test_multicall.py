@@ -48,8 +48,12 @@ def test_unsupported_chain(call_handler_with_struct_input, struct_input_for_call
     call.add(call_handler_with_struct_input, *struct_input_for_call, allowFailure=True)
 
     # The local test chain doesn't have the multicall contracts.
-    with pytest.raises(UnsupportedChainError):
+    with pytest.raises(UnsupportedChainError) as err:
         next(call())
+
+    # The error points users at `inject()` for local and development networks.
+    assert "multicall.BaseMulticall.inject()" in str(err.value)
+    assert "local" in str(err.value)
 
 
 def test_aggregate3_input(

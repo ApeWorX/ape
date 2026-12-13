@@ -7,7 +7,7 @@ from hexbytes import HexBytes
 from pydantic import BaseModel, Field, ValidationError
 
 from ape.types.address import AddressType
-from ape.types.basic import HexInt
+from ape.types.basic import HexInt, _LazySequence
 from ape.types.events import ContractLog, LogFilter
 from ape.types.private_mempool import SimulationReport
 from ape.types.units import CurrencyValueComparable
@@ -187,6 +187,19 @@ class TestHexInt:
             _ = MyModel(an_int=None)
 
 
+class TestLazySequence:
+    def test_getitem(self):
+        seq = _LazySequence(x for x in ("foo", "bar", "baz"))
+        assert seq[0] == "foo"
+        assert seq[2] == "baz"
+        assert seq[1] == "bar"
+
+    def test_getitem_out_of_range(self):
+        seq = _LazySequence(x for x in ("foo", "bar"))
+        with pytest.raises(IndexError):
+            _ = seq[2]
+
+
 class TestCurrencyValueComparable:
     def test_use_for_int_in_pydantic_model(self):
         value = 100000000000000000000000000000000000000000000
@@ -240,6 +253,15 @@ class TestCurrencyValueComparable:
         for actual in (model.val, model.val_optional, model.val_in_dict["value"]):
             for ex in (value, expected):
                 assert actual == ex
+
+    def test_not_equal(self):
+        value = CurrencyValueComparable(10**18)
+        assert (value != "1 ether") is False
+        assert value != "2 ether"
+        assert (value != 10**18) is False
+        # Neither int nor str, so `__eq__` returns `NotImplemented` and the float decides.
+        assert value != 2.5
+        assert (value != 1e18) is False
 
     def test_hashable(self):
         mapping: dict[int, str] = {0: "0", 1: "1"}

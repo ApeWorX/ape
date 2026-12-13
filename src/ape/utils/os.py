@@ -137,12 +137,10 @@ class use_temp_sys_path:
         self.exclude = [str(p) for p in exclude or []]
 
     def __enter__(self):
+        # Only track the paths that are present, to prevent re-adding the others during exit.
+        self.exclude = [p for p in self.exclude if p in sys.path]
         for path in self.exclude:
-            if path in sys.path:
-                sys.path.remove(path)
-            else:
-                # Preventing trying to re-add during exit.
-                self.exclude.remove(path)
+            sys.path.remove(path)
 
         if self.temp_path not in sys.path:
             sys.path.append(self.temp_path)
@@ -331,6 +329,35 @@ def _safe_extract_path(destination: Path, member_name: Path | str) -> Path:
     return target
 
 
+def _extract_tar_member(tar_ref: tarfile.TarFile, member: tarfile.TarInfo, destination: Path):
+    """
+    Extract one tar member without letting it write outside ``destination``.
+
+    The name check in ``_safe_extract_path`` does not cover a link's target: a hard
+    link with a safe name and an absolute or ``../`` linkname lets the next member
+    of the same name write through it to a file outside ``destination``. Python's
+    ``"data"`` extraction filter refuses such links (and absolute or escaping
+    names, device files and unsafe modes). It exists on 3.10.12+, 3.11.4+ and
+    3.12+; on older interpreters only regular files and directories are extracted.
+    """
+    if hasattr(tarfile, "data_filter"):
+        try:
+            tar_ref.extract(member, path=destination, filter="data")
+        except tarfile.FilterError as err:
+            raise ValueError(
+                f"Archive member {member.name!r} is not safe to extract: {err}"
+            ) from err
+
+    elif member.isfile() or member.isdir():
+        tar_ref.extract(member, path=destination)
+
+    else:
+        raise ValueError(
+            f"Archive member {member.name!r} is not a regular file or directory "
+            "and cannot be extracted safely on this Python version"
+        )
+
+
 def extract_archive(archive_file: Path, destination: Path | None = None):
     """
     Extract an archive file. Supports ``.zip`` or ``.tar.gz``.
@@ -374,7 +401,7 @@ def extract_archive(archive_file: Path, destination: Path | None = None):
                 if top_level_dir:
                     tar_member.name = os.path.relpath(tar_member.name, top_level_dir)
                 _safe_extract_path(destination, tar_member.name)
-                tar_ref.extract(tar_member, path=destination)
+                _extract_tar_member(tar_ref, tar_member, destination)
 
     else:
         raise ValueError(f"Unsupported zip format: '{archive_file.suffix}'.")

@@ -17,6 +17,7 @@ from web3.exceptions import (
 from web3.exceptions import (
     ContractLogicError as Web3ContractLogicError,
 )
+from web3.providers import AutoProvider
 
 from ape import convert
 from ape.api.providers import SubprocessProvider
@@ -36,7 +37,9 @@ from ape.types.events import LogFilter
 from ape.utils.testing import DEFAULT_TEST_CHAIN_ID
 from ape_ethereum.provider import (
     EthereumNodeProvider,
+    LegacyWebSocketProvider,
     Web3Provider,
+    _create_web3,
     _get_trace_from_revert_kwargs,
     _sanitize_web3_url,
 )
@@ -1021,6 +1024,23 @@ def test_node_http_uri_with_ws_uri(project, http_key):
         assert node.uri == http
         assert node.http_uri == http
         assert node.ws_uri == ws
+
+
+def test_create_web3_ws_provider_is_never_async():
+    web3 = _create_web3(ws_uri="ws://example.com")
+    assert isinstance(web3.provider, AutoProvider)
+
+    make_ws_provider = web3.provider._potential_providers[-1]
+    if LegacyWebSocketProvider is None:
+        # web3.py v8 has no sync websocket provider, so expect a clear error
+        # rather than an async provider in a sync ``Web3``.
+        with pytest.raises(ProviderError, match="requires `web3<8`"):
+            make_ws_provider()
+
+    else:
+        ws_provider = make_ws_provider()
+        assert isinstance(ws_provider, LegacyWebSocketProvider)
+        assert ws_provider.is_async is False
 
 
 @pytest.mark.parametrize("key", ("uri", "ipc_path"))

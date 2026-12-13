@@ -1,4 +1,5 @@
 import io
+import sys
 import tarfile
 import zipfile
 from pathlib import Path
@@ -15,6 +16,7 @@ from ape.utils.os import (
     get_relative_path,
     path_match,
     run_in_tempdir,
+    use_temp_sys_path,
 )
 
 _TEST_DIRECTORY_PATH = Path("/This/is/a/test/")
@@ -216,6 +218,21 @@ def test_clean_path_not_relative_to_home():
     assert actual == name
 
 
+def test_use_temp_sys_path_excludes_path_after_missing_one(monkeypatch):
+    missing = Path("/__canary_ape_test__/missing")
+    present = Path("/__canary_ape_test__/present")
+    temp = Path("/__canary_ape_test__/temp")
+    monkeypatch.setattr(sys, "path", [*sys.path, str(present)])
+
+    with use_temp_sys_path(temp, exclude=[missing, present]):
+        assert str(temp) in sys.path
+        assert str(present) not in sys.path
+
+    assert str(temp) not in sys.path
+    assert str(present) in sys.path
+    assert str(missing) not in sys.path
+
+
 def test_extract_archive_zip_strips_top_level_dir():
     with create_tempdir() as path:
         archive = path / "pkg.zip"
@@ -265,3 +282,70 @@ def test_extract_archive_tar_rejects_parent_escape():
             extract_archive(archive, dest)
 
         assert not escaped.exists()
+
+
+def _tar_with_link_then_overwrite(archive: Path, link: tarfile.TarInfo, payload: bytes):
+    with tarfile.open(archive, "w:gz") as tf:
+        ok = b"ok"
+        readme = tarfile.TarInfo(name="pkg/readme.txt")
+        readme.size = len(ok)
+        tf.addfile(readme, io.BytesIO(ok))
+        tf.addfile(link)
+        overwrite = tarfile.TarInfo(name=link.name)
+        overwrite.size = len(payload)
+        tf.addfile(overwrite, io.BytesIO(payload))
+
+
+@pytest.mark.parametrize("absolute", (True, False))
+def test_extract_archive_tar_rejects_hardlink_escape(absolute):
+    with create_tempdir() as path:
+        archive = path / "pkg.tar.gz"
+        dest = path / "out"
+        dest.mkdir()
+        victim = path / "victim.txt"
+        victim.write_text("original")
+
+        link = tarfile.TarInfo(name="pkg/zz.txt")
+        link.type = tarfile.LNKTYPE
+        link.linkname = str(victim) if absolute else "../victim.txt"
+        _tar_with_link_then_overwrite(archive, link, b"pwned")
+
+        with pytest.raises(ValueError):
+            extract_archive(archive, dest)
+
+        assert victim.read_text() == "original"
+
+
+def test_extract_archive_tar_rejects_symlink_escape():
+    with create_tempdir() as path:
+        archive = path / "pkg.tar.gz"
+        dest = path / "out"
+        dest.mkdir()
+        victim = path / "victim.txt"
+        victim.write_text("original")
+
+        link = tarfile.TarInfo(name="pkg/zz.txt")
+        link.type = tarfile.SYMTYPE
+        link.linkname = str(victim)
+        _tar_with_link_then_overwrite(archive, link, b"pwned")
+
+        with pytest.raises(ValueError):
+            extract_archive(archive, dest)
+
+        assert victim.read_text() == "original"
+
+
+def test_extract_archive_tar_strips_top_level_dir():
+    with create_tempdir() as path:
+        archive = path / "pkg.tar.gz"
+        dest = path / "out"
+        dest.mkdir()
+        with tarfile.open(archive, "w:gz") as tf:
+            for name, data in (("pkg/readme.txt", b"ok"), ("pkg/src/Token.vy", b"# vy")):
+                info = tarfile.TarInfo(name=name)
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+
+        extract_archive(archive, dest)
+        assert (dest / "readme.txt").read_text() == "ok"
+        assert (dest / "src" / "Token.vy").read_text() == "# vy"
