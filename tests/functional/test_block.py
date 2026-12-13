@@ -31,9 +31,12 @@ def test_header_only_block_fetches_its_transaction_count(eth_tester_provider, se
     assert full.num_transactions == 1
 
     # A header (such as from ``newHeads``) has no ``transactions``, so the count is unknown.
-    header = full.model_dump(by_alias=True, exclude={"num_transactions", "transactions"})
+    header = full.model_dump(
+        by_alias=True, exclude={"num_transactions", "transactions", "transaction_hashes"}
+    )
     block = type(full).model_validate(header)
     assert "num_transactions" not in block.model_fields_set
+    assert block.transaction_hashes is None
     assert [to_hex(txn.txn_hash) for txn in block.transactions] == [receipt.txn_hash]
 
 
@@ -44,7 +47,9 @@ def test_header_only_block_without_a_count_from_the_provider(
     # not even when the block is fetched again.
     receipt = sender.transfer(receiver, 1)
     full = eth_tester_provider.get_block(receipt.block_number)
-    header = full.model_dump(by_alias=True, exclude={"num_transactions", "transactions"})
+    header = full.model_dump(
+        by_alias=True, exclude={"num_transactions", "transactions", "transaction_hashes"}
+    )
     block = type(full).model_validate(header)
     mocker.patch.object(
         type(eth_tester_provider),
@@ -90,6 +95,7 @@ def test_model_dump(block, mode):
         "size": block.size,
         "timestamp": block.timestamp,
         "totalDifficulty": 0,
+        "transaction_hashes": [],
         "transactions": [],
         "uncles": [],
     }
@@ -104,7 +110,7 @@ def test_model_dump_json(block):
         '"num_transactions":0,"number":0,'
         f'"parentHash":"{to_hex(block.parent_hash)}",'
         f'"size":{block.size},"timestamp":{block.timestamp},'
-        '"totalDifficulty":0,"transactions":[],"uncles":[]}'
+        '"totalDifficulty":0,"transaction_hashes":[],"transactions":[],"uncles":[]}'
     )
     assert actual == expected
 

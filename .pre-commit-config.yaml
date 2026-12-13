@@ -24,7 +24,6 @@ repos:
                 types-PyYAML,
                 types-requests,
                 types-setuptools,
-                types-SQLAlchemy,
                 types-toml
         ]
 

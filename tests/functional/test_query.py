@@ -1,13 +1,14 @@
 import json
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
 import narwhals.stable.v2 as nw
 import pytest
-from eth_utils import to_hex
+from eth_pydantic_types import HexBytes
 from ethpm_types.abi import EventABI, MethodABI
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from ape.api import query as query_api
 from ape.api.query import (
@@ -23,8 +24,23 @@ from ape.exceptions import QueryEngineError
 from ape.managers.query import QueryManager, QueryResult
 from ape.types import ContractLog
 from ape.utils import DEFAULT_TEST_CHAIN_ID, BaseInterfaceModel
-from ape_cache import query as cache_query
-from ape_cache.query import BlockCursor, CacheQueryProvider, _canonical_height
+from ape_cache.config import (
+    CacheConfig,
+    CacheNetworkConfig,
+    NetworkReorgDepth,
+    network_cache_enabled,
+    network_reorg_depth,
+    warn_global_reorg_depth,
+)
+from ape_cache.query import (
+    BlockCursor,
+    CacheQueryProvider,
+    _load_cached_block,
+    canonical_hash,
+    detected_reorg_depth,
+    finalized_ceiling,
+    network_caches_finalized_data,
+)
 from ape_ethereum.ecosystem import Block
 
 
@@ -52,6 +68,7 @@ def test_basic_query(chain, eth_tester_provider):
         "parent_hash",
         "timestamp",
         "total_difficulty",
+        "transaction_hashes",
         "uncles",
     ]
 
@@ -67,10 +84,17 @@ def test_relative_block_query(chain, eth_tester_provider):
 
 def test_block_transaction_query(chain, eth_tester_provider, sender, receiver):
     sender.transfer(receiver, 100)
-    query = chain.blocks[-1].transactions
+    block = chain.blocks[-1]
+    query = block.transactions
     assert len(query) == 1
     assert query[0].value == 100
     assert query[0].chain_id == DEFAULT_TEST_CHAIN_ID
+    assert block.transaction_hashes == [HexBytes(query[0].txn_hash)]
+
+    frame = chain.blocks.query(
+        "transaction_hashes", start_block=block.number, stop_block=block.number
+    )
+    assert len(frame["transaction_hashes"].to_list()[0]) == 1
 
 
 def test_transaction_contract_event_query(contract_instance, owner, eth_tester_provider):
@@ -892,48 +916,103 @@ class _CountingBlockCursor(_ListCursor):
             yield block
 
 
-def _cached_result(tmp_path, monkeypatch, blocks, canonical_height=1_000_000):
-    # Act like a public network, with settled history up to ``canonical_height``.
-    monkeypatch.setattr(CacheQueryProvider, "chain_cache_folder", lambda self: tmp_path)
-    monkeypatch.setattr(CacheQueryProvider, "uses_cache", True)
-    monkeypatch.setattr(cache_query, "_canonical_height", lambda provider: canonical_height)
-    query = BlockQuery(
-        columns=["number"], start_block=blocks[0].number, stop_block=blocks[-1].number
-    )
+def _use_cache_dir(monkeypatch, folder: Path) -> None:
+    monkeypatch.setattr(CacheQueryProvider, "cache_folder", lambda self, *args, **kwargs: folder)
+
+
+def _assert_link(path: Path, relative: Path) -> None:
+    assert path.is_symlink()
+    assert Path(path.readlink()) == relative
+
+
+def _force_ceiling(monkeypatch, ceiling: int = 10**18) -> None:
+    def prepare(self):
+        # A disabled cache must not write, even when the ceiling is patched.
+        if not self._caching_active():
+            return None
+
+        return ceiling
+
+    monkeypatch.setattr(CacheQueryProvider, "_prepare_cache", prepare)
+
+
+def _cache_headers(*blocks: Block) -> None:
+    start = blocks[0].number
+    stop = blocks[-1].number
+    assert start is not None and stop is not None
+    query = BlockQuery(columns=["number"], start_block=start, stop_block=stop)
+    result = SimpleNamespace(query=query, as_model_iter=lambda: iter(blocks))
+    CacheQueryProvider().cache(result)
+
+
+def test_block_cache_does_not_fetch_transactions(tmp_path, monkeypatch):
+    _use_cache_dir(monkeypatch, tmp_path)
+    _force_ceiling(monkeypatch)
+    block = _header(7, num_transactions=4)
+    _cache_headers(block)
+
+    digest = canonical_hash(block.hash)
+    assert digest is not None
+    payload = json.loads((tmp_path / "blocks" / digest).read_text())
+    assert "transactions" not in payload
+    # A header that never carried hashes does not invent an empty list.
+    assert "transaction_hashes" not in payload
+    assert payload["number"] == 7
+    assert payload["num_transactions"] == 4
+    _assert_link(tmp_path / "blocks" / ".number" / "7", Path("..") / digest)
+
+
+def test_block_cache_stores_transaction_hashes(tmp_path, monkeypatch, ethereum):
+    _use_cache_dir(monkeypatch, tmp_path)
+    _force_ceiling(monkeypatch)
+    first = "0x" + "ab" * 32
+    second = "0x" + "cd" * 32
+    block = _header(7, transactions=[first, second])
+    assert block.transaction_hashes == [HexBytes(first), HexBytes(second)]
+    assert block.num_transactions == 2
+    _cache_headers(block)
+
+    digest = canonical_hash(block.hash)
+    assert digest is not None
+    payload = json.loads((tmp_path / "blocks" / digest).read_text())
+    assert "transactions" not in payload
+    assert payload["transaction_hashes"] == [first, second]
+
+    loaded = _load_cached_block(tmp_path, 7, ethereum.decode_block)
+    assert loaded is not None
+    assert loaded.transaction_hashes == [HexBytes(first), HexBytes(second)]
+    assert loaded.num_transactions == 2
+
+
+def test_store_block_leaves_no_tempfile(tmp_path, monkeypatch):
+    _use_cache_dir(monkeypatch, tmp_path)
+    block = _header(3)
+    assert CacheQueryProvider().store_block(block)
+    digest = canonical_hash(block.hash)
+    assert digest is not None
+    blob = tmp_path / "blocks" / digest
+    assert json.loads(blob.read_text())["number"] == 3
+    assert list(tmp_path.rglob("*.tmp")) == []
+
+    # An existing hash file is left alone, so a partial rename never clobbers it.
+    blob.write_text("keep")
+    assert CacheQueryProvider().store_block(block)
+    assert blob.read_text() == "keep"
+    assert list(tmp_path.rglob("*.tmp")) == []
+
+
+def test_block_cache_stores_blocks_as_they_are_read(tmp_path, monkeypatch):
+    _use_cache_dir(monkeypatch, tmp_path)
+    _force_ceiling(monkeypatch)
+    blocks = [_header(number) for number in range(2, 6)]
+    query = BlockQuery(columns=["number"], start_block=2, stop_block=5)
     cursor = _CountingBlockCursor(query=query, items=blocks)
     result: QueryResult = QueryResult(query=query, cursors=[cursor])
     CacheQueryProvider().cache(result)
-    return result, cursor, tmp_path / "blocks" / ".number"
-
-
-def test_block_cache_does_not_fetch_transactions(tmp_path, monkeypatch, eth_tester_provider):
-    block = _header(7, num_transactions=4, size=1)
-    result, _, index = _cached_result(tmp_path, monkeypatch, [block])
-    assert list(result.as_model_iter()) == [block]
-
-    payload = json.loads((index / "7").read_text())
-    assert "transactions" not in payload
-    assert payload["number"] == 7
-    assert payload["num_transactions"] == 4
-
-
-def test_write_block_leaves_no_tempfile(tmp_path, eth_tester_provider):
-    cache_query._write_block(tmp_path, _header(3))
-    assert json.loads((tmp_path / "3").read_text())["number"] == 3
-    assert list(tmp_path.glob(".*")) == []
-
-    # An existing file is left alone, so a partial rename never clobbers it.
-    (tmp_path / "3").write_text("keep")
-    cache_query._write_block(tmp_path, _header(3))
-    assert (tmp_path / "3").read_text() == "keep"
-
-
-def test_block_cache_stores_blocks_as_they_are_read(tmp_path, monkeypatch, eth_tester_provider):
-    blocks = [_header(number) for number in range(2, 6)]
-    result, cursor, index = _cached_result(tmp_path, monkeypatch, blocks)
     # Planning and the cache hook fetch nothing.
     assert cursor.reads == []
 
+    index = tmp_path / "blocks" / ".number"
     rows = result.as_model_iter()
     assert next(rows).number == 2
     assert cursor.reads == [2]
@@ -942,158 +1021,6 @@ def test_block_cache_stores_blocks_as_they_are_read(tmp_path, monkeypatch, eth_t
     assert [block.number for block in rows] == [3, 4, 5]
     assert cursor.reads == [2, 3, 4, 5]
     assert sorted(int(path.name) for path in index.iterdir()) == [2, 3, 4, 5]
-
-
-def test_block_cache_skips_blocks_that_can_still_reorganize(
-    tmp_path, monkeypatch, eth_tester_provider
-):
-    blocks = [_header(number) for number in range(2, 6)]
-    result, _, index = _cached_result(tmp_path, monkeypatch, blocks, canonical_height=3)
-    assert [block.number for block in result.as_model_iter()] == [2, 3, 4, 5]
-    assert sorted(int(path.name) for path in index.iterdir()) == [2, 3]
-
-
-def _provider(finalized=None, latest=None, required_confirmations=0):
-    def get_block(block_id):
-        number = {"finalized": finalized, "latest": latest}[block_id]
-        if isinstance(number, Exception):
-            raise number
-
-        return SimpleNamespace(number=number)
-
-    network = SimpleNamespace(required_confirmations=required_confirmations)
-    return cast(Any, SimpleNamespace(get_block=get_block, network=network))
-
-
-def test_canonical_height_is_the_finalized_block():
-    provider = _provider(finalized=5, latest=10, required_confirmations=2)
-    assert cache_query._canonical_height(provider) == 5
-
-
-@pytest.mark.parametrize("finalized", (ValueError("finalized not supported"), None))
-def test_canonical_height_without_finality_uses_confirmations(finalized):
-    provider = _provider(finalized=finalized, latest=10, required_confirmations=2)
-    assert cache_query._canonical_height(provider) == 8
-
-
-@pytest.mark.parametrize("finalized", (ValueError("finalized not supported"), None))
-def test_canonical_height_without_finality_or_confirmations_settles_nothing(finalized):
-    # The head is not settled, so it must not be cached and later served after a reorg.
-    provider = _provider(finalized=finalized, latest=10, required_confirmations=0)
-    assert cache_query._canonical_height(provider) == -1
-
-    provider = _provider(finalized=finalized, latest=ValueError("down"), required_confirmations=2)
-    assert cache_query._canonical_height(provider) == -1
-
-
-def test_block_cache_skips_unsettled_blocks_when_finality_fails(
-    tmp_path, monkeypatch, eth_tester_provider
-):
-    blocks = [_header(number) for number in range(2, 6)]
-    result, _, index = _cached_result(tmp_path, monkeypatch, blocks)
-    provider = _provider(finalized=ValueError("finalized not supported"), latest=5)
-    monkeypatch.setattr(cache_query, "_canonical_height", lambda _: _canonical_height(provider))
-    assert [block.number for block in result.as_model_iter()] == [2, 3, 4, 5]
-    assert not index.exists() or list(index.iterdir()) == []
-
-
-def test_block_cache_is_off_for_a_local_chain(chain, eth_tester_provider, tmp_path, monkeypatch):
-    # A snapshot restore and a new block at the same height must not serve the old block.
-    monkeypatch.setattr(CacheQueryProvider, "cache_folder", lambda self, *args, **kwargs: tmp_path)
-    monkeypatch.setattr(CacheQueryProvider, "chain_cache_folder", lambda self: tmp_path)
-    engine = chain.query_manager.engines["cache"]
-    assert not engine.uses_cache
-
-    # Snapshot IDs are block hashes. Mine first, so this snapshot is not the test
-    # isolation's own snapshot. Restoring it would drop that one, and the chain
-    # would stay advanced for later tests (such as block serialization).
-    chain.mine()
-    snapshot = chain.snapshot()
-    chain.mine()
-    height = chain.blocks.height
-    first = chain.blocks.query("hash", start_block=height, stop_block=height)["hash"].to_list()
-    chain.restore(snapshot)
-    chain.mine(timestamp=chain.pending_timestamp + 100)
-    second = chain.blocks.query("hash", start_block=height, stop_block=height)["hash"].to_list()
-
-    assert first != second
-    assert second == [chain.blocks[height].hash]
-    assert not (tmp_path / "blocks").exists()
-    query = BlockQuery(columns=["number"], start_block=0, stop_block=height)
-    assert list(engine.execute(query)) == []
-
-
-def test_block_cache_is_kept_per_chain(tmp_path, monkeypatch, eth_tester_provider, mocker):
-    # Two custom networks with the same name, but different chains, share a network folder.
-    monkeypatch.setattr(CacheQueryProvider, "cache_folder", lambda self, *args, **kwargs: tmp_path)
-    monkeypatch.setattr(CacheQueryProvider, "uses_cache", True)
-    monkeypatch.setattr(CacheQueryProvider, "_genesis_hashes", {})
-    monkeypatch.setattr(cache_query, "_canonical_height", lambda provider: 1_000_000)
-    provider_class = type(eth_tester_provider)
-    chain_id = mocker.patch.object(provider_class, "chain_id", new_callable=mocker.PropertyMock)
-    genesis = {1111: _header(0, hash="0x" + "aa" * 32), 2222: _header(0, hash="0x" + "bb" * 32)}
-    mocker.patch.object(
-        provider_class, "get_block", side_effect=lambda block_id: genesis[chain_id.return_value]
-    )
-    engine = CacheQueryProvider()
-    query = BlockQuery(columns=["hash"], start_block=0, stop_block=0)
-
-    def cached_hashes():
-        return [
-            to_hex(block.hash)
-            for cursor in engine.execute(query)
-            for block in cursor.as_model_iter()
-        ]
-
-    def read_through(block):
-        cursor = _CountingBlockCursor(query=query, items=[block])
-        result: QueryResult = QueryResult(query=query, cursors=[cursor])
-        engine.cache(result)
-        return list(result.as_model_iter())
-
-    chain_id.return_value = 1111
-    read_through(genesis[1111])
-    assert cached_hashes() == ["0x" + "aa" * 32]
-
-    # Another chain on the same network name does not see the first chain's blocks.
-    chain_id.return_value = 2222
-    assert cached_hashes() == []
-    read_through(genesis[2222])
-    assert cached_hashes() == ["0x" + "bb" * 32]
-
-    chain_id.return_value = 1111
-    assert cached_hashes() == ["0x" + "aa" * 32]
-    assert engine.chain_cache_folder() == tmp_path / "1111" / ("aa" * 32)
-
-    # The same chain ID with another genesis block is another chain too.
-    monkeypatch.setattr(CacheQueryProvider, "_genesis_hashes", {})
-    genesis[1111] = _header(0, hash="0x" + "cc" * 32)
-    assert cached_hashes() == []
-
-
-def test_block_cache_is_off_when_the_chain_is_unknown(tmp_path, monkeypatch, eth_tester_provider):
-    monkeypatch.setattr(CacheQueryProvider, "cache_folder", lambda self, *args, **kwargs: tmp_path)
-    monkeypatch.setattr(CacheQueryProvider, "uses_cache", True)
-    monkeypatch.setattr(CacheQueryProvider, "_genesis_hashes", {})
-
-    def no_genesis(*args, **kwargs):
-        raise ValueError("no genesis")
-
-    monkeypatch.setattr(type(eth_tester_provider), "get_block", no_genesis)
-    engine = CacheQueryProvider()
-    query = BlockQuery(columns=["hash"], start_block=0, stop_block=0)
-    assert engine.chain_cache_folder() is None
-    assert list(engine.execute(query)) == []
-    cursor = _CountingBlockCursor(query=query, items=[_header(0)])
-    result: QueryResult = QueryResult(query=query, cursors=[cursor])
-    engine.cache(result)
-    assert result.cursors == [cursor]
-
-
-def test_block_cache_local_chain_test_leaves_the_chain_as_it_found_it(chain):
-    # Runs after ``test_block_cache_is_off_for_a_local_chain``. Its snapshot restore
-    # must not leave blocks behind for the tests that follow.
-    assert chain.blocks.height == 0
 
 
 def test_find_ranges_keeps_cached_runs(tmp_path):
@@ -1116,17 +1043,502 @@ def test_find_ranges_joins_runs_on_the_step_grid(tmp_path):
     assert list(CacheQueryProvider.find_ranges(index, start=1, end=9, step=2)) == [(1, 1), (5, 5)]
 
 
-def test_cache_cursor_total_time_counts_stepped_rows(tmp_path, eth_tester_provider):
+def test_cache_cursor_total_time_counts_stepped_rows(tmp_path):
     # Inclusive span with step 2 samples five rows (0, 2, 4, 6, 8), not nine.
     query = BlockQuery(columns=["number"], start_block=0, stop_block=9, step=2)
-    cursor = BlockCursor(query=query, cache_folder=tmp_path)
+    cursor = BlockCursor(query=query, cache_root=tmp_path)
     assert cursor.total_time == pytest.approx(5 * cursor.time_per_row)
 
     # A single-block cursor costs one row, not zero.
     single = BlockQuery(columns=["number"], start_block=5, stop_block=5)
-    assert BlockCursor(query=single, cache_folder=tmp_path).total_time == pytest.approx(
+    assert BlockCursor(query=single, cache_root=tmp_path).total_time == pytest.approx(
         cursor.time_per_row
     )
+
+
+def test_finalized_ceiling_uses_the_earlier_limit():
+    assert finalized_ceiling(None, 10, 64) is None
+    assert finalized_ceiling(100, None, 64) is None
+    assert finalized_ceiling(10, 10, 64) is None
+    assert finalized_ceiling(100, 90, 64) == 36
+    assert finalized_ceiling(100, 20, 64) == 20
+    assert finalized_ceiling(100, 90, 0) == 90
+
+
+def test_detected_reorg_depth_uses_the_safe_block():
+    assert detected_reorg_depth(100, 90, 80) == 10
+    assert detected_reorg_depth(100, None, 80) == 20
+    assert detected_reorg_depth(100, 110, 80) == 20
+    assert detected_reorg_depth(50, 50, 40) == 0
+    assert detected_reorg_depth(None, 1, 1) is None
+    assert detected_reorg_depth(100, None, None) is None
+
+
+def test_only_public_networks_cache_finalized_data():
+    public = SimpleNamespace(is_dev=False, chain_id=1)
+    dev = SimpleNamespace(is_dev=True, chain_id=1)
+    local = SimpleNamespace(is_dev=False, chain_id=DEFAULT_TEST_CHAIN_ID)
+    assert network_caches_finalized_data(public) is True
+    assert network_caches_finalized_data(dev) is False
+    assert network_caches_finalized_data(local) is False
+    assert network_caches_finalized_data(None) is False
+
+
+def test_reorg_depth_is_per_network(ape_caplog, monkeypatch):
+    with pytest.raises(ValidationError):
+        CacheNetworkConfig(reorg_depth=-1)
+
+    pinned = CacheConfig.model_validate(
+        {
+            "ethereum": {
+                "mainnet": {"reorg_depth": 32},
+                "mainnet-fork": {"reorg_depth": "16"},
+                "holesky": {"reorg_depth": 0},
+            }
+        }
+    )
+    assert network_reorg_depth(pinned, "ethereum", "mainnet") == NetworkReorgDepth(32)
+    assert network_reorg_depth(pinned, "ethereum", "mainnet_fork") == NetworkReorgDepth(16)
+    assert network_reorg_depth(pinned, "ethereum", "holesky") == NetworkReorgDepth(0)
+    assert network_reorg_depth(pinned, "ethereum", "sepolia") == NetworkReorgDepth()
+
+    rejected = CacheConfig.model_validate(
+        {
+            "ethereum": {
+                "mainnet": {"reorg_depth": -1},
+                "sepolia": {"reorg_depth": "no"},
+                "holesky": {"reorg_depth": True},
+            }
+        }
+    )
+    assert network_reorg_depth(rejected, "ethereum", "mainnet").accepted is False
+    assert "-1" in ape_caplog.head
+    assert network_reorg_depth(rejected, "ethereum", "sepolia").accepted is False
+    assert "no" in ape_caplog.head
+    assert network_reorg_depth(rejected, "ethereum", "holesky").accepted is False
+    assert "True" in ape_caplog.head
+
+    network = CacheNetworkConfig(reorg_depth=8)
+    unset = CacheNetworkConfig()
+    root = SimpleNamespace(
+        __pydantic_extra__={
+            "ethereum": SimpleNamespace(__pydantic_extra__={"mainnet": network, "sepolia": unset})
+        }
+    )
+    assert network_reorg_depth(root, "ethereum", "mainnet") == NetworkReorgDepth(8)
+    assert network_reorg_depth(root, "ethereum", "sepolia") == NetworkReorgDepth()
+
+    monkeypatch.setattr("ape_cache.config._WARNED_GLOBAL_REORG_DEPTH", False)
+    global_depth = CacheConfig.model_validate({"reorg_depth": 64})
+    warn_global_reorg_depth(global_depth)
+    warn_global_reorg_depth(global_depth)
+    ignored = [
+        message for message in ape_caplog.messages if "cache.reorg_depth is ignored" in message
+    ]
+    assert ignored == [ape_caplog.head]
+
+
+def test_cache_size_warns_once_when_it_is_set(monkeypatch, ape_caplog):
+    monkeypatch.setattr("ape_cache.config._WARNED_UNUSED_SIZE", False)
+    CacheConfig()
+    CacheConfig.from_overrides({"enabled": False})
+    assert "cache.size is unused" not in "\n".join(ape_caplog.messages)
+
+    CacheConfig.from_overrides({"size": 5})
+    CacheConfig(size=20)
+    CacheConfig.model_validate({"size": 30})
+    warnings = [message for message in ape_caplog.messages if "cache.size is unused" in message]
+    assert warnings == ["cache.size is unused and will be removed in a future version of Ape."]
+
+
+def test_unset_reorg_depth_uses_the_safe_block(monkeypatch):
+    provider = CacheQueryProvider()
+    network = SimpleNamespace(
+        is_dev=False,
+        chain_id=1,
+        name="mainnet",
+        ecosystem=SimpleNamespace(name="ethereum"),
+    )
+    migrated: list[str] = []
+    seen: list[str] = []
+    blocks = {"latest": 100, "safe": 90, "finalized": 70}
+
+    monkeypatch.setattr(provider, "_connected_network", lambda: network)
+    monkeypatch.setattr(provider, "_caching_active", lambda: True)
+    monkeypatch.setattr(
+        provider, "_purge_connected_legacy_database", lambda: migrated.append("purged")
+    )
+    monkeypatch.setattr("ape_cache.query.network_caches_finalized_data", lambda _network: True)
+
+    def block_number(self, block_id):
+        seen.append(block_id)
+        return blocks[block_id]
+
+    monkeypatch.setattr(CacheQueryProvider, "_block_number", block_number)
+    monkeypatch.setattr(CacheQueryProvider, "cache_settings", property(lambda self: CacheConfig()))
+
+    # Safe is 90 and finalized is 70, so the earlier limit is the finalized block.
+    assert provider._prepare_cache() == 70
+    assert seen == ["latest", "finalized", "safe"]
+
+    blocks["safe"] = 40
+    seen.clear()
+    # Safe is behind finalized, so the measured depth is the tighter limit.
+    assert provider._prepare_cache() == 40
+    assert seen == ["latest", "finalized", "safe"]
+
+    pinned = CacheConfig.model_validate({"ethereum": {"mainnet": {"reorg_depth": 40}}})
+    monkeypatch.setattr(CacheQueryProvider, "cache_settings", property(lambda self: pinned))
+    seen.clear()
+    assert provider._prepare_cache() == 60
+    assert seen == ["latest", "finalized"]
+
+    rejected = CacheConfig.model_validate({"ethereum": {"mainnet": {"reorg_depth": "no"}}})
+    monkeypatch.setattr(CacheQueryProvider, "cache_settings", property(lambda self: rejected))
+    assert provider._prepare_cache() is None
+    assert migrated == ["purged", "purged", "purged", "purged"]
+
+
+def test_network_enabled_overrides_the_global_switch():
+    settings = CacheConfig.model_validate(
+        {
+            "enabled": True,
+            "ethereum": {
+                "mainnet": {"enabled": False},
+                "sepolia": {"enabled": True},
+                "mainnet_fork": {"enabled": False},
+            },
+            "polygon": {"mainnet": {}},
+        }
+    )
+    assert network_cache_enabled(settings, "ethereum", "mainnet") is False
+    assert network_cache_enabled(settings, "ethereum", "sepolia") is True
+    assert network_cache_enabled(settings, "ethereum", "mainnet-fork") is False
+    assert network_cache_enabled(settings, "polygon", "mainnet") is None
+    assert network_cache_enabled(settings, "ethereum", "holesky") is None
+
+    opted_in = CacheConfig.model_validate(
+        {"enabled": False, "ethereum": {"sepolia": {"enabled": True}}}
+    )
+    assert network_cache_enabled(opted_in, "ethereum", "sepolia") is True
+    assert network_cache_enabled(opted_in, "ethereum", "mainnet") is None
+
+
+def test_unrecognized_network_enabled_value_does_not_cache(ape_caplog):
+    settings = CacheConfig.model_validate({"ethereum": {"mainnet": {"enabled": "sometimes"}}})
+    assert network_cache_enabled(settings, "ethereum", "mainnet") is False
+    assert "sometimes" in ape_caplog.head
+
+
+def test_disabled_network_is_not_cached(chain, eth_tester_provider, tmp_path, monkeypatch):
+    _use_cache_dir(monkeypatch, tmp_path)
+    _force_ceiling(monkeypatch)
+    network = eth_tester_provider.network
+    settings = CacheConfig.model_validate(
+        {"enabled": True, network.ecosystem.name: {network.name: {"enabled": False}}}
+    )
+    monkeypatch.setattr(CacheQueryProvider, "cache_settings", property(lambda self: settings))
+
+    chain.blocks.query("number", start_block=0, stop_block=0)
+    assert list(tmp_path.rglob("*")) == []
+    with pytest.raises(QueryEngineError, match="No data available"):
+        chain.blocks.query("number", start_block=0, stop_block=0, engine_to_use="cache")
+
+
+def test_network_can_opt_in_when_the_global_cache_is_off(
+    chain, eth_tester_provider, tmp_path, monkeypatch
+):
+    _use_cache_dir(monkeypatch, tmp_path)
+    _force_ceiling(monkeypatch)
+    network = eth_tester_provider.network
+    settings = CacheConfig.model_validate(
+        {"enabled": False, network.ecosystem.name: {network.name: {"enabled": True}}}
+    )
+    monkeypatch.setattr(CacheQueryProvider, "cache_settings", property(lambda self: settings))
+
+    chain.blocks.query("number", start_block=0, stop_block=0)
+    assert (tmp_path / "blocks" / ".number" / "0").is_file()
+
+
+def test_dev_network_does_not_read_or_write_the_cache(
+    chain, eth_tester_provider, tmp_path, monkeypatch, mocker
+):
+    _use_cache_dir(monkeypatch, tmp_path)
+    get_block = mocker.spy(eth_tester_provider.web3.eth, "get_block")
+    chain.blocks.query("number", start_block=0, stop_block=0)
+
+    assert list(tmp_path.rglob("*")) == []
+    assert all(call.args[0] != "finalized" for call in get_block.call_args_list if call.args)
+
+    # A snapshot restore and a new block at the same height must not serve the old block.
+    # Snapshot IDs are block hashes. Mine first, so this snapshot is not the test
+    # isolation's own snapshot. Restoring it would drop that one, and the chain
+    # would stay advanced for later tests.
+    chain.mine()
+    snapshot = chain.snapshot()
+    chain.mine()
+    height = chain.blocks.height
+    first = chain.blocks.query("hash", start_block=height, stop_block=height)["hash"].to_list()
+    chain.restore(snapshot)
+    chain.mine(timestamp=chain.pending_timestamp + 100)
+    second = chain.blocks.query("hash", start_block=height, stop_block=height)["hash"].to_list()
+
+    assert first != second
+    assert second == [chain.blocks[height].hash]
+    assert not (tmp_path / "blocks").exists()
+    engine = chain.query_manager.engines["cache"]
+    query = BlockQuery(columns=["number"], start_block=0, stop_block=height)
+    assert list(engine.execute(query)) == []
+
+
+def test_block_cache_local_chain_test_leaves_the_chain_as_it_found_it(chain):
+    # Runs after ``test_dev_network_does_not_read_or_write_the_cache``. Its snapshot
+    # restore must not leave blocks behind for the tests that follow.
+    assert chain.blocks.height == 0
+
+
+def test_cached_blocks_skip_the_node_until_the_cache_is_disabled(
+    chain, eth_tester_provider, tmp_path, monkeypatch, mocker
+):
+    _use_cache_dir(monkeypatch, tmp_path)
+    _force_ceiling(monkeypatch)
+    chain.mine(3)
+    first = chain.blocks.query("number", start_block=0, stop_block=1)
+    assert [int(number) for number in first["number"].to_list()] == [0, 1]
+    assert (tmp_path / "blocks" / ".number" / "0").is_file()
+    assert (tmp_path / "blocks" / ".number" / "1").is_file()
+
+    get_block = mocker.spy(eth_tester_provider.web3.eth, "get_block")
+    again = chain.blocks.query("number", start_block=0, stop_block=1)
+    assert [int(number) for number in again["number"].to_list()] == [0, 1]
+    assert not [
+        call.args[0]
+        for call in get_block.call_args_list
+        if call.args and isinstance(call.args[0], int)
+    ]
+
+    config = chain.config_manager.get_config("cache")
+    monkeypatch.setattr(config, "enabled", False)
+    from_node = chain.blocks.query("number", start_block=2, stop_block=2)
+    assert [int(number) for number in from_node["number"].to_list()] == [2]
+    fetched = [
+        call.args[0]
+        for call in get_block.call_args_list
+        if call.args and isinstance(call.args[0], int)
+    ]
+    assert 2 in fetched
+    assert not (tmp_path / "blocks" / ".number" / "2").exists()
+
+
+def test_selecting_a_disabled_cache_engine_errors(chain, eth_tester_provider, monkeypatch):
+    config = chain.config_manager.get_config("cache")
+    monkeypatch.setattr(config, "enabled", False)
+    with pytest.raises(QueryEngineError, match="No data available"):
+        chain.blocks.query("number", start_block=0, stop_block=0, engine_to_use="cache")
+
+
+def test_cache_skips_blocks_above_the_ceiling(tmp_path, monkeypatch):
+    _use_cache_dir(monkeypatch, tmp_path)
+    _force_ceiling(monkeypatch, ceiling=6)
+    _cache_headers(_header(6), _header(7))
+
+    assert (tmp_path / "blocks" / ".number" / "6").is_file()
+    assert not (tmp_path / "blocks" / ".number" / "7").exists()
+
+
+def test_reorg_rewrites_the_block_index_and_keeps_the_old_body(tmp_path, monkeypatch, ape_caplog):
+    _use_cache_dir(monkeypatch, tmp_path)
+    _force_ceiling(monkeypatch)
+    _cache_headers(_header(7, hash="0x" + "11" * 32))
+    _cache_headers(_header(7, hash="0x" + "22" * 32))
+
+    assert (tmp_path / "blocks" / ("0x" + "11" * 32)).is_file()
+    assert (tmp_path / "blocks" / ("0x" + "22" * 32)).is_file()
+    _assert_link(tmp_path / "blocks" / ".number" / "7", Path("..") / ("0x" + "22" * 32))
+    assert "changed from" in ape_caplog.head
+    assert "0x" + "11" * 32 in ape_caplog.head
+
+
+def test_missing_block_blob_is_not_cache_coverage(tmp_path, monkeypatch):
+    _use_cache_dir(monkeypatch, tmp_path)
+    _force_ceiling(monkeypatch)
+    index = tmp_path / "blocks" / ".number"
+    index.mkdir(parents=True)
+    (index / "4").symlink_to(Path("..") / ("0x" + "aa" * 32))
+
+    query = BlockQuery(columns=["number"], start_block=4, stop_block=4)
+    assert list(CacheQueryProvider().execute(query)) == []
+
+
+def test_number_keyed_json_is_not_cache_coverage(chain, tmp_path, mocker):
+    block = chain.blocks[0]
+    number = int(block.number)
+    payload = block.model_dump_json(exclude={"transactions"})
+    index = tmp_path / "blocks" / ".number" / str(number)
+    index.parent.mkdir(parents=True)
+    index.write_text(payload)
+
+    get_block = mocker.spy(chain.provider.web3.eth, "get_block")
+    cursor = BlockCursor(
+        query=BlockQuery(columns=["number"], start_block=number, stop_block=number),
+        cache_root=tmp_path,
+    )
+    loaded = next(cursor.as_model_iter())
+    digest = canonical_hash(block.hash)
+    assert digest is not None
+    assert loaded.number == number
+    assert index.read_text() == payload
+    assert not index.is_symlink()
+    assert not (tmp_path / "blocks" / digest).exists()
+    assert number in [
+        call.args[0]
+        for call in get_block.call_args_list
+        if call.args and isinstance(call.args[0], int)
+    ]
+
+
+def test_mismatched_cached_block_falls_back_to_the_node(chain, tmp_path, mocker):
+    number = 0
+    digest = "0x" + "ab" * 32
+    blob = tmp_path / "blocks" / digest
+    blob.parent.mkdir(parents=True)
+    blob.write_text(
+        json.dumps(
+            {
+                "gasLimit": 1,
+                "gasUsed": 0,
+                "hash": digest,
+                "number": 99,
+                "parentHash": "0x" + "00" * 32,
+                "timestamp": 1,
+                "size": 1,
+            }
+        )
+    )
+    index = tmp_path / "blocks" / ".number" / str(number)
+    index.parent.mkdir(parents=True)
+    index.symlink_to(Path("..") / digest)
+
+    get_block = mocker.spy(chain.provider.web3.eth, "get_block")
+    cursor = BlockCursor(
+        query=BlockQuery(columns=["number"], start_block=number, stop_block=number),
+        cache_root=tmp_path,
+    )
+    loaded = next(cursor.as_model_iter())
+    assert loaded.number == number
+    assert number in [call.args[0] for call in get_block.call_args_list if call.args]
+
+
+def test_account_history_is_served_from_the_nonce_index(
+    owner, chain, eth_tester_provider, tmp_path, monkeypatch, mocker
+):
+    receipt = owner.transfer(owner, 0)
+    _use_cache_dir(monkeypatch, tmp_path)
+    _force_ceiling(monkeypatch)
+    frame = owner.history.query("txn_hash", start_nonce=0, stop_nonce=0)
+    digest = canonical_hash(receipt.txn_hash)
+    assert digest is not None
+    assert canonical_hash(frame["txn_hash"][0]) == digest
+
+    index = tmp_path / "accounts" / str(owner.address).lower() / ".nonce" / "0"
+    _assert_link(index, Path("../../../transactions") / digest)
+    body = json.loads((tmp_path / "transactions" / digest).read_text())
+    assert int(body["block_number"]) == int(receipt.block_number)
+
+    get_block = mocker.spy(eth_tester_provider.web3.eth, "get_block")
+    again = owner.history.query("txn_hash", start_nonce=0, stop_nonce=0)
+    assert canonical_hash(again["txn_hash"][0]) == digest
+    assert not [
+        call.args[0]
+        for call in get_block.call_args_list
+        if call.args and isinstance(call.args[0], int)
+    ]
+
+
+def test_receipt_above_the_ceiling_is_not_served(owner, chain, tmp_path, monkeypatch):
+    receipt = owner.transfer(owner, 0)
+    _use_cache_dir(monkeypatch, tmp_path)
+    assert CacheQueryProvider().store_receipt(receipt, owner.address)
+
+    def prepare(self):
+        if not self._caching_active():
+            return None
+
+        return int(receipt.block_number) - 1
+
+    monkeypatch.setattr(CacheQueryProvider, "_prepare_cache", prepare)
+    query = AccountTransactionQuery(
+        columns=["txn_hash"],
+        account=owner.address,
+        start_nonce=0,
+        stop_nonce=0,
+    )
+    assert list(CacheQueryProvider().execute(query)) == []
+
+
+def test_legacy_database_is_deleted_without_import(tmp_path, monkeypatch):
+    database = tmp_path / "ethereum" / "mainnet" / "cache.db"
+    database.parent.mkdir(parents=True)
+    # Garbage bytes: the file is removed even when it is not a database.
+    database.write_bytes(b"not a database")
+    (database.parent / "cache.db.migrated").write_text("old")
+    (database.parent / "cache.db-wal").write_text("wal")
+    monkeypatch.setattr(
+        CacheQueryProvider, "legacy_database_path", lambda self, ecosystem, network: database
+    )
+
+    assert CacheQueryProvider().purge_legacy_database("ethereum", "mainnet") is True
+    assert not database.exists()
+    assert not (database.parent / "cache.db.migrated").exists()
+    assert not (database.parent / "cache.db-wal").exists()
+    assert list(database.parent.rglob("blocks/**")) == []
+    assert CacheQueryProvider().purge_legacy_database("ethereum", "mainnet") is False
+
+
+def test_fork_purge_leaves_the_upstream_database(tmp_path, monkeypatch):
+    def legacy_database_path(self, ecosystem_name, network_name):
+        return tmp_path / ecosystem_name / network_name / "cache.db"
+
+    monkeypatch.setattr(CacheQueryProvider, "legacy_database_path", legacy_database_path)
+    upstream = legacy_database_path(None, "ethereum", "mainnet")
+    upstream.parent.mkdir(parents=True)
+    upstream.write_text("keep")
+    fork = legacy_database_path(None, "ethereum", "mainnet-fork")
+    fork.parent.mkdir(parents=True)
+    fork.write_text("fork")
+
+    assert CacheQueryProvider().purge_legacy_database("ethereum", "mainnet-fork") is True
+    assert not fork.exists()
+    assert upstream.read_text() == "keep"
+
+
+def test_purge_removes_the_file_cache_and_legacy_database(tmp_path, monkeypatch):
+    root = tmp_path / "ethereum" / "mainnet"
+    (root / "blocks").mkdir(parents=True)
+    (root / "blocks" / ("0x" + "ab" * 32)).write_text("{}\n")
+    (root / "transactions").mkdir()
+    (root / "accounts").mkdir()
+    kept = root / "contract_types" / "keep"
+    kept.parent.mkdir(parents=True)
+    kept.write_text("stay")
+    (root / "cache.db").write_text("db")
+    (root / "cache.db-wal").write_text("wal")
+    (root / "cache.db.migrated").write_text("old")
+    monkeypatch.setattr(CacheQueryProvider, "cache_folder", lambda self, *args, **kwargs: root)
+    monkeypatch.setattr(
+        CacheQueryProvider,
+        "legacy_database_path",
+        lambda self, ecosystem, network: root / "cache.db",
+    )
+
+    CacheQueryProvider().prune_database("ethereum", "mainnet")
+    assert not (root / "blocks").exists()
+    assert not (root / "transactions").exists()
+    assert not (root / "accounts").exists()
+    assert kept.is_file()
+    assert not (root / "cache.db").exists()
+    assert not (root / "cache.db-wal").exists()
+    assert not (root / "cache.db.migrated").exists()
 
 
 def test_specify_engine(chain, eth_tester_provider):

@@ -126,7 +126,7 @@ class BlockContainer(BaseManager):
         backend: str | nw.Implementation | None = None,
     ) -> "Frame":
         """
-        A method for querying blocks and returning an Iterator. If you
+        Query blocks and return a Narwhals DataFrame. If you
         do not provide a starting block, the 0 block is assumed. If you do not
         provide a stopping block, the last block is assumed. You can pass
         ``engine_to_use`` to short-circuit engine selection.
@@ -355,7 +355,7 @@ class AccountHistory(BaseInterfaceModel):
         backend: str | nw.Implementation | None = None,
     ) -> "Frame":
         """
-        A method for querying transactions made by an account and returning an Iterator.
+        Query transactions made by an account and return a Narwhals DataFrame.
         If you do not provide a starting nonce, the first transaction is assumed.
         If you do not provide a stopping block, the last transaction is assumed.
         You can pass ``engine_to_use`` to short-circuit engine selection.

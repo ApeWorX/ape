@@ -746,7 +746,8 @@ class ContractEvent(BaseInterfaceModel):
         backend: str | nw.Implementation | None = None,
     ) -> "Frame":
         """
-        Iterate through blocks for log events
+        Query log events and return a Narwhals DataFrame.
+        Event rows are not stored in the query cache.
 
         Args:
             *columns (str): ``*``-based argument for columns in the DataFrame to

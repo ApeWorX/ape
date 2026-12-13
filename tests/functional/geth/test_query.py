@@ -1,6 +1,7 @@
+from pathlib import Path
+
 from eth_utils import to_hex
 
-from ape_cache import query as cache_query
 from ape_cache.query import CacheQueryProvider
 from ape_ethereum.ecosystem import Block
 from tests.conftest import geth_process_test
@@ -21,27 +22,29 @@ def test_history_is_served_from_the_file_cache(
             ecosystem_name = self.provider.network.ecosystem.name
             network_name = self.provider.network.name
 
-        return tmp_path / ecosystem_name / network_name / "query-cache"
+        return tmp_path / ecosystem_name / network_name
 
     monkeypatch.setattr(CacheQueryProvider, "cache_folder", cache_folder)
 
-    # The cache is off for local chains, so treat this node as a public network
-    # whose settled history ends at the window below.
-    # Geth's dev mode seals a block for each transaction.
+    # Geth's dev mode seals a block for each transaction. The cache is off for
+    # local chains, so this test pins the ceiling at the window below.
     for _ in range(4):
         geth_account.transfer(geth_second_account, "1 wei")
 
     stop = chain.blocks.height
     start = stop - 3
     prefix_stop = start + 1
-    monkeypatch.setattr(CacheQueryProvider, "uses_cache", True)
-    monkeypatch.setattr(cache_query, "_canonical_height", lambda provider: stop)
-    chain_folder = chain.query_manager.engines["cache"].chain_cache_folder()
-    assert chain_folder is not None
-    assert chain_folder.parent == cache_folder(chain.query_manager.engines["cache"]) / str(
-        chain.chain_id
-    )
-    cache_dir = chain_folder / "blocks" / ".number"
+
+    def prepare(self):
+        # A disabled cache must not write, even when the ceiling is patched.
+        if not self._caching_active():
+            return None
+
+        return stop
+
+    monkeypatch.setattr(CacheQueryProvider, "_prepare_cache", prepare)
+    cache_root = cache_folder(chain.query_manager.engines["cache"])
+    cache_dir = cache_root / "blocks" / ".number"
 
     prefix = chain.blocks.query(
         "number", "hash", "timestamp", start_block=start, stop_block=prefix_stop
@@ -53,7 +56,10 @@ def test_history_is_served_from_the_file_cache(
         range(start, prefix_stop + 1)
     )
 
-    stored = Block.model_validate_json((cache_dir / str(start)).read_text())
+    link = cache_dir / str(start)
+    assert link.is_symlink()
+    digest = Path(link.readlink()).name
+    stored = Block.model_validate_json((cache_root / "blocks" / digest).read_text())
     live = geth_provider.get_block(start)
     assert stored.number is not None
     assert int(stored.number) == start
@@ -86,8 +92,12 @@ def test_history_is_served_from_the_file_cache(
     assert [_hex(value) for value in cached["hash"].to_list()] == [
         _hex(value) for value in full["hash"].to_list()
     ]
-    # Those numbers come from disk. A head lookup ("latest") is separate.
-    assert {call.args[0] for call in get_block.call_args_list} <= {"latest"}
+    # Those numbers come from disk. Head, safe, and finality lookups are separate.
+    assert {call.args[0] for call in get_block.call_args_list if call.args} <= {
+        "latest",
+        "safe",
+        "finalized",
+    }
 
 
 @geth_process_test
