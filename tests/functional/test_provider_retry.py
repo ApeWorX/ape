@@ -1,11 +1,13 @@
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import Any
 
 import pytest
 import requests
 from pydantic import Field
 from web3 import Web3
+from web3.types import RPCEndpoint
 
 from ape.api import PluginConfig
 from ape.exceptions import ConfigError, RateLimitRetryError
@@ -40,6 +42,7 @@ class _FlakyServer:
                     self.end_headers()
                     return
 
+                result: Any
                 if isinstance(body, list):
                     result = [{"jsonrpc": "2.0", "id": r["id"], "result": "0x7a69"} for r in body]
                 else:
@@ -82,7 +85,7 @@ class TestRetryingHTTPProvider:
         # web3.py never retries this one on its own, as it is not on its allow-list.
         with _FlakyServer(1) as server:
             web3 = Web3(RetryingHTTPProvider(server.url, retry_settings=FAST))
-            web3.provider.make_request("eth_sendRawTransaction", ["0x00"])
+            web3.provider.make_request(RPCEndpoint("eth_sendRawTransaction"), ["0x00"])
 
         assert [r["method"] for r in server.requests] == ["eth_sendRawTransaction"] * 2
 
