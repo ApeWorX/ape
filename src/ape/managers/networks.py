@@ -186,7 +186,7 @@ class NetworkManager(BaseManager, ExtraAttributesMixin):
     _custom_networks: ClassVar[list[dict]] = []
 
     # Custom ecosystems that failed to load, mapped to the error message.
-    _bad_custom_ecosystems: dict[str, str] = {}
+    _bad_custom_ecosystems: ClassVar[dict[str, str]] = {}
 
     @log_instead_of_fail(default="<NetworkManager>")
     def __repr__(self) -> str:
