@@ -104,35 +104,13 @@ class RPCHeaders(CaseInsensitiveDict):
 T = TypeVar("T")
 
 DEFAULT_RETRY_STATUS_CODES: tuple[int, ...] = (429, 503)
-"""
-HTTP status codes that mean "try again later": ``429`` (Too Many Requests)
-and ``503`` (Service Unavailable).
-"""
 
 
 class RetrySettings(BaseModel):
     """
-    Settings for how Ape retries requests that a node or an RPC service
-    rejects with a rate-limit (HTTP ``429``) or temporary-unavailable
-    (HTTP ``503``) response.
+    Rate-limit retry settings (HTTP 429/503). All delays are in milliseconds.
 
-    Plugins can supply their own defaults by declaring a ``retry`` field on their
-    config class. Ape's providers read it automatically::
-
-        from ape.api import PluginConfig
-        from ape.utils import RetrySettings
-
-
-        class MyConfig(PluginConfig):
-            retry: RetrySettings = RetrySettings(max_retries=5, min_retry_delay=500)
-
-    Users can then override individual values in their ``ape-config.yaml``::
-
-        my_plugin:
-          retry:
-            max_retries: 8
-
-    All delays are in milliseconds.
+    Provider plugins can supply defaults with a ``retry`` field on their config class.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -149,8 +127,7 @@ class RetrySettings(BaseModel):
 
     max_retry_delay: int = Field(default=30_000, ge=0)
     """
-    The maximum length of a single retry delay, including when the server asks for a
-    longer wait using the ``Retry-After`` header.
+    The maximum length of a single retry delay; also caps ``Retry-After``.
     """
 
     max_retries: int = Field(default=10, ge=0)
@@ -175,16 +152,7 @@ class RetrySettings(BaseModel):
     """
 
     def get_delay(self, attempt: int, retry_after: float | None = None) -> float:
-        """
-        Get the number of seconds to wait before retry number ``attempt``.
-
-        Args:
-            attempt (int): The retry number, starting at ``0``.
-            retry_after (float | None): The server's requested wait, in seconds, if any.
-
-        Returns:
-            float: The delay, in seconds.
-        """
+        """Seconds to wait before retry ``attempt`` (starting at 0)."""
         delay = min(self.max_retry_delay, self.min_retry_delay * self.retry_backoff_factor**attempt)
         if retry_after is not None and self.respect_retry_after:
             delay = min(self.max_retry_delay, max(delay, retry_after * 1_000))
@@ -192,9 +160,6 @@ class RetrySettings(BaseModel):
         return (delay + randint(0, self.retry_jitter)) / 1000
 
     def is_retryable(self, err: Exception) -> bool:
-        """
-        True when the error is a response with one of the retryable status codes.
-        """
         status_code, _ = get_error_response_info(err)
         return status_code is not None and status_code in self.retry_status_codes
 
@@ -205,20 +170,8 @@ class RetrySettings(BaseModel):
         is_rate_limit: Callable[[Exception], bool] | None = None,
     ) -> T:
         """
-        Call ``func``, retrying with exponential backoff and jitter when it raises
-        a rate-limit error.
-
-        Args:
-            func (Callable): The function to call.
-            description (str): What is being requested. Used in log and error messages.
-            is_rate_limit (Callable[[Exception], bool] | None): A custom handler for
-              detecting rate-limits. Defaults to checking the status code of the
-              response (HTTP errors and websocket handshake rejections) against
-              ``retry_status_codes``.
-
-        Raises:
-            :class:`~ape.exceptions.RateLimitRetryError`: When still rate-limited
-              after ``max_retries`` retries.
+        Call ``func``, retrying rate-limit errors with exponential backoff and jitter.
+        Raises :class:`~ape.exceptions.RateLimitRetryError` when retries run out.
         """
         checker = is_rate_limit or self.is_retryable
         attempt = 0
@@ -247,16 +200,7 @@ class RetrySettings(BaseModel):
 
 
 def parse_retry_after(headers: Mapping[str, Any] | None) -> float | None:
-    """
-    Get the wait requested by a ``Retry-After`` header, in seconds.
-    The header may be either a number of seconds or an HTTP-date.
-
-    Args:
-        headers (Mapping | None): The response headers (names are case-insensitive).
-
-    Returns:
-        float | None: ``None`` when the header is missing or invalid.
-    """
+    """The ``Retry-After`` wait in seconds (delta-seconds or HTTP-date), or ``None``."""
     if not headers:
         return None
 
@@ -288,9 +232,9 @@ def parse_retry_after(headers: Mapping[str, Any] | None) -> float | None:
 
 def get_error_response_info(err: Exception) -> tuple[int | None, Mapping[str, Any] | None]:
     """
-    Get the HTTP status code and response headers an error carries, if any.
-    Understands ``requests.HTTPError``, as well as websocket handshake rejections
-    from the ``websockets`` and ``websocket-client`` libraries.
+    The HTTP status code and headers of an error, if any.
+    Handles ``requests.HTTPError`` and websocket handshake rejections from
+    ``websockets`` and ``websocket-client``.
     """
     # requests.HTTPError and websockets.exceptions.InvalidStatus.
     if (response := getattr(err, "response", None)) is not None:

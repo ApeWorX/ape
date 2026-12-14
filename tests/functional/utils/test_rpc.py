@@ -59,10 +59,6 @@ class TestRPCHeaders:
         assert headers["User-Agent"] == "test0/1.0 test1/2.0"
 
     def test_setitem_user_agent_parts_exist(self, headers):
-        """
-        Tests the case when user-agents share a sub-set
-        of each other, that it does not duplicate.
-        """
         headers["User-Agent"] = "test0/1.0"
         # The beginning of the user-agent is already present.
         # It shouldn't add the full thing.
@@ -84,8 +80,6 @@ def _http_error(status_code: int, headers: dict | None = None) -> requests.HTTPE
 
 
 class _Flaky:
-    """Raises the given errors in order and then returns 'ok'."""
-
     def __init__(self, *errors: Exception):
         self.errors = list(errors)
         self.calls = 0

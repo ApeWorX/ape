@@ -208,22 +208,10 @@ class Web3Provider(ProviderAPI, ABC):
     @property
     def retry_settings(self) -> RetrySettings:
         """
-        How to retry requests that are rate-limited (HTTP ``429``) or when the
-        service is temporarily unavailable (HTTP ``503``).
+        Retry settings for rate-limited (HTTP 429) or unavailable (HTTP 503) requests.
 
-        Plugins customize this by declaring a ``retry`` field on their config class::
-
-            class MyConfig(PluginConfig):
-                retry: RetrySettings = RetrySettings(max_retries=5)
-
-        Users can override it from their config (or ``provider_settings``)::
-
-            my_plugin:
-              retry:
-                max_retries: 8
-                min_retry_delay: 500
-
-        Providers that need other behavior can override this property.
+        Taken from the plugin config's ``get_retry_settings()`` if defined, else its
+        ``retry`` field, else the defaults.
         """
         if (cached := self._retry_settings) is None:
             cached = self._load_retry_settings()

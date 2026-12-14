@@ -11,27 +11,18 @@ except ImportError:  # pragma: no cover
     ExceptionRetryConfiguration = None  # type: ignore[assignment,misc]
 
 
+# TODO: In v0.9, look into upstreaming this into web3.py (extend HTTPProvider's
+#   ExceptionRetryConfiguration with retry status codes, Retry-After, jitter and
+#   max delay) and use web3's built-in retry instead.
 class RetryingHTTPProvider(HTTPProvider):
     """
-    A web3.py HTTP provider that retries rate-limited (HTTP ``429``) and temporarily
-    unavailable (HTTP ``503``) responses, using Ape's
-    :class:`~ape.utils.rpc.RetrySettings`. Because it sits below ``web3``, it
-    covers direct ``provider.web3.eth.*`` calls (such as sending raw transactions)
-    and batch requests in addition to the requests made via
-    :meth:`~ape_ethereum.provider.Web3Provider.make_request`.
+    A web3.py HTTP provider that retries HTTP 429/503 responses using
+    :class:`~ape.utils.rpc.RetrySettings`, including direct ``web3.eth.*`` calls
+    and batch requests. Raises :class:`~ape.exceptions.RateLimitRetryError` when
+    retries run out, which ``make_request`` does not retry again.
 
-    When the retries run out, it raises :class:`~ape.exceptions.RateLimitRetryError`,
-    which Ape does not retry again.
-
-    Use this in your plugin when you build your own web3 instance::
-
-        from ape_ethereum.retry import RetryingHTTPProvider
-
-        provider = RetryingHTTPProvider(uri, retry_settings=self.retry_settings)
-
-    NOTE: web3.py's own built-in retry (which also retries any ``HTTPError``
-    without backoff jitter or ``Retry-After`` support) is limited to
-    connection errors and timeouts here so retries are never multiplied.
+    web3.py's built-in retry is limited to connection errors and timeouts here
+    so the two retries don't multiply.
     """
 
     def __init__(

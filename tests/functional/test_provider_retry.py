@@ -20,10 +20,6 @@ FAST = RetrySettings(min_retry_delay=1, max_retry_delay=5, retry_jitter=0, max_r
 
 
 class _FlakyServer:
-    """
-    A JSON-RPC server that answers the first ``failures`` requests with ``status``.
-    """
-
     def __init__(self, failures: int, status: int = 429, headers: dict | None = None):
         self.failures = failures
         self.status = status
@@ -150,9 +146,6 @@ class TestProviderRetrySettings:
             _ = provider.retry_settings
 
     def test_plugin_config_supplies_defaults(self, ethereum):
-        """
-        A plugin only has to declare ``retry`` on its config class.
-        """
 
         class MyConfig(PluginConfig):
             retry: RetrySettings = Field(
@@ -189,9 +182,6 @@ class TestProviderRetrySettings:
         assert retry.min_retry_delay == 500
 
     def test_plugin_config_can_compute_settings(self, ethereum):
-        """
-        A plugin config can compute its retry settings, e.g. from a plan preset.
-        """
 
         class MyConfig(PluginConfig):
             plan: str = "big"
@@ -227,10 +217,6 @@ class TestProviderRetrySettings:
         assert mock_web3.provider.make_request.call_count == 3
 
     def test_requests_are_not_retried_twice(self, ethereum):
-        """
-        The web3 layer retries. Once it gives up, ``make_request`` must not
-        start over.
-        """
         provider = EthereumNodeProvider(network=ethereum.local)
         with _FlakyServer(1_000, 429) as server:
             provider._web3 = _create_web3(http_uri=server.url, retry_settings=FAST)

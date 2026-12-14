@@ -65,11 +65,8 @@ def _find_config_yaml_files(base_path: Path) -> list[Path]:
 
 class _MergeNestedModelDefaults(PydanticBaseSettingsSource):
     """
-    Makes environment overrides of nested model fields merge with the field's
-    default, the same way ``from_overrides`` merges config-file values.
-
-    Without this, setting e.g. ``APE_INFURA_RETRY__MAX_RETRIES=10`` would build the
-    nested ``RetrySettings`` from *its* defaults instead of the plugin's default.
+    Merges environment overrides of nested model fields with the field's default,
+    like ``from_overrides`` does for config-file values.
     """
 
     def __init__(self, settings_cls: type[BaseSettings], source: PydanticBaseSettingsSource):
