@@ -238,6 +238,20 @@ class Web3Provider(ProviderAPI, ABC):
             # Provider has no config (or none that can be loaded).
             return RetrySettings()
 
+        # Plugins whose defaults depend on other config (such as a plan preset)
+        # can compute the settings themselves.
+        if callable(get_settings := getattr(settings, "get_retry_settings", None)):
+            value = get_settings()
+            if isinstance(value, RetrySettings):
+                return value
+
+            try:
+                return RetrySettings.model_validate(value)
+            except ValidationError as err:
+                raise ConfigError(
+                    f"Invalid retry settings for provider '{self.name}': {err}"
+                ) from err
+
         value = getattr(settings, "retry", None)
         if value is None:
             return RetrySettings()

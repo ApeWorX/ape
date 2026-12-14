@@ -188,6 +188,25 @@ class TestProviderRetrySettings:
         assert retry.max_retries == 9
         assert retry.min_retry_delay == 500
 
+    def test_plugin_config_can_compute_settings(self, ethereum):
+        """
+        A plugin config can compute its retry settings, e.g. from a plan preset.
+        """
+
+        class MyConfig(PluginConfig):
+            plan: str = "big"
+
+            def get_retry_settings(self):
+                return RetrySettings(max_retries=3 if self.plan == "big" else 7)
+
+        class MyProvider(EthereumNodeProvider):
+            @property
+            def config(self):
+                return MyConfig()
+
+        provider = MyProvider(network=ethereum.local)
+        assert provider.retry_settings.max_retries == 3
+
     def test_make_request_uses_settings_and_retries_503(self, mocker, ethereum, mock_web3):
         mocker.patch("ape.utils.rpc.time.sleep")
         provider = EthereumNodeProvider(
