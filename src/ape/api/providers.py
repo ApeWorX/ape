@@ -370,7 +370,15 @@ class ProviderAPI(BaseInterfaceModel):
         The combination of settings from ``ape-config.yaml`` and ``.provider_settings``.
         """
         CustomConfig = self.config.__class__
-        data = {**self.config.model_dump(), **self.provider_settings}
+        data = self.config.model_dump()
+        # Merge nested mappings so a partial override, such as
+        # `{"retry": {"max_retries": 2}}`, keeps the other nested defaults.
+        for key, value in self.provider_settings.items():
+            if isinstance(value, dict) and isinstance(data.get(key), dict):
+                data[key] = {**data[key], **value}
+            else:
+                data[key] = value
+
         return CustomConfig.model_validate(data)
 
     @property

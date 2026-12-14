@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 import requests
 from pydantic import Field
+from pydantic_settings import SettingsConfigDict
 from web3 import Web3
 from web3.types import RPCEndpoint
 
@@ -172,7 +173,20 @@ class TestProviderRetrySettings:
             network=ethereum.local, provider_settings={"retry": {"max_retries": 1}}
         )
         assert provider.retry_settings.max_retries == 1
-        assert provider.retry_settings.min_retry_delay == 1_000
+        # The plugin's other defaults are kept.
+        assert provider.retry_settings.min_retry_delay == 500
+
+    def test_nested_env_override_keeps_plugin_defaults(self, monkeypatch, ethereum):
+        class MyConfig(PluginConfig):
+            retry: RetrySettings = RetrySettings(max_retries=5, min_retry_delay=500)
+            model_config = SettingsConfigDict(
+                extra="allow", env_prefix="APE_MYPLUGIN_", env_nested_delimiter="__"
+            )
+
+        monkeypatch.setenv("APE_MYPLUGIN_RETRY__MAX_RETRIES", "9")
+        retry = MyConfig().retry
+        assert retry.max_retries == 9
+        assert retry.min_retry_delay == 500
 
     def test_make_request_uses_settings_and_retries_503(self, mocker, ethereum, mock_web3):
         mocker.patch("ape.utils.rpc.time.sleep")

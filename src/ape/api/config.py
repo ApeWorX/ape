@@ -8,7 +8,7 @@ from typing import Any, TypeVar, cast
 import yaml
 from ethpm_types import PackageManifest, PackageMeta, Source
 from pydantic import ConfigDict, Field, ValidationError, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from ape.exceptions import ConfigError, NetworkError
 from ape.logging import logger
@@ -63,6 +63,38 @@ def _find_config_yaml_files(base_path: Path) -> list[Path]:
     return found
 
 
+class _MergeNestedModelDefaults(PydanticBaseSettingsSource):
+    """
+    Makes environment overrides of nested model fields merge with the field's
+    default, the same way ``from_overrides`` merges config-file values.
+
+    Without this, setting e.g. ``APE_INFURA_RETRY__MAX_RETRIES=10`` would build the
+    nested ``RetrySettings`` from *its* defaults instead of the plugin's default.
+    """
+
+    def __init__(self, settings_cls: type[BaseSettings], source: PydanticBaseSettingsSource):
+        super().__init__(settings_cls)
+        self._source = source
+
+    def get_field_value(self, field, field_name):
+        raise NotImplementedError
+
+    def __call__(self) -> dict[str, Any]:
+        data = dict(self._source())
+        for name, value in data.items():
+            field = self.settings_cls.model_fields.get(name)
+            if field is None or not isinstance(value, dict):
+                continue
+
+            default = field.get_default(call_default_factory=True)
+            if isinstance(default, BaseSettings) or (
+                hasattr(default, "model_dump") and not isinstance(default, dict)
+            ):
+                data[name] = {**default.model_dump(), **value}
+
+        return data
+
+
 class PluginConfig(BaseSettings):
     """
     A base plugin configuration class. Each plugin that includes
@@ -70,6 +102,22 @@ class PluginConfig(BaseSettings):
     """
 
     model_config = SettingsConfigDict(extra="allow", env_prefix="APE_")
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        return (
+            init_settings,
+            _MergeNestedModelDefaults(settings_cls, env_settings),
+            dotenv_settings,
+            file_secret_settings,
+        )
 
     @classmethod
     def from_overrides(
