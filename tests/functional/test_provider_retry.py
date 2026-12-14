@@ -79,7 +79,7 @@ class TestRetryingHTTPProvider:
         assert len(server.requests) == 3
 
     def test_send_raw_transaction_is_retried(self):
-        # web3.py never retries this one on its own, as it is not on its allow-list.
+        # Direct web3 call, bypassing Web3Provider.make_request.
         with _FlakyServer(1) as server:
             web3 = Web3(RetryingHTTPProvider(server.url, retry_settings=FAST))
             web3.provider.make_request(RPCEndpoint("eth_sendRawTransaction"), ["0x00"])
