@@ -458,21 +458,7 @@ Provider plugins, such as `ape-infura`, may ship defaults that suit their servic
 Any setting you configure still takes precedence.
 ```
 
-Plugin developers can supply those defaults by declaring a `retry` field on the plugin's config class, with no other code required:
-
-```python
-from ape.api import PluginConfig
-from ape.utils import RetrySettings
-
-
-class MyProviderConfig(PluginConfig):
-    retry: RetrySettings = RetrySettings(max_retries=5, min_retry_delay=500)
-```
-
-If the defaults depend on other settings, such as a service plan, the config class can instead define a `get_retry_settings()` method that returns the `RetrySettings` to use.
-
-Plugins that create their own `web3` instance should use `ape_ethereum.retry.RetryingHTTPProvider(uri, retry_settings=self.retry_settings)` as their HTTP provider so that direct `web3` calls are retried the same way.
-To use the same logic anywhere else, such as when connecting a websocket, use `ape.utils.rpc.request_with_retry()` (or `RetrySettings.call()`).
+Plugin developers: see [Providers](developing_plugins.md#providers) in the plugin developers guide for how to supply retry defaults from a provider plugin.
 
 ## Local Network
 
