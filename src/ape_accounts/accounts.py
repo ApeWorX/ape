@@ -414,10 +414,12 @@ class KeyfileAccount(AccountAPI):
 
 def _write_keyfile(path: Path, keyfile: dict):
     """Write keyfile data so that only the owner can read it."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
     with os.fdopen(fd, "w", encoding="utf8") as file:
-        # The mode given to `os.open()` only applies to new files.
+        # The mode given to `os.open()` only applies to new files. Truncate only after
+        # chmod succeeds, so a failed chmod leaves the existing keyfile intact.
         os.chmod(path, 0o600)
+        file.truncate()
         file.write(json.dumps(keyfile))
 
 
