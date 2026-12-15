@@ -7,14 +7,14 @@ import pytest
 import requests
 from pydantic import Field
 from pydantic_settings import SettingsConfigDict
-from web3 import Web3
+from web3 import HTTPProvider, Web3
 from web3.types import RPCEndpoint
 
 from ape.api import PluginConfig
-from ape.exceptions import ConfigError, RateLimitRetryError
+from ape.exceptions import ConfigError, ProviderError, RateLimitRetryError
 from ape.utils.rpc import RetrySettings
 from ape_ethereum.provider import EthereumNodeProvider, _create_web3
-from ape_ethereum.retry import RetryingHTTPProvider
+from ape_ethereum.retry import RetryingHTTPProvider, raw_transaction_hash
 
 FAST = RetrySettings(min_retry_delay=1, max_retry_delay=5, retry_jitter=0, max_retries=3)
 
@@ -24,6 +24,7 @@ class _FlakyServer:
         self.failures = failures
         self.status = status
         self.headers = headers or {}
+        self.error: str | None = None
         self.requests: list = []
         outer = self
 
@@ -40,7 +41,23 @@ class _FlakyServer:
                     return
 
                 result: Any
-                if isinstance(body, list):
+                if outer.error is not None:
+                    if isinstance(body, list):
+                        result = [
+                            {
+                                "jsonrpc": "2.0",
+                                "id": r["id"],
+                                "error": {"code": -32000, "message": outer.error},
+                            }
+                            for r in body
+                        ]
+                    else:
+                        result = {
+                            "jsonrpc": "2.0",
+                            "id": body["id"],
+                            "error": {"code": -32000, "message": outer.error},
+                        }
+                elif isinstance(body, list):
                     result = [{"jsonrpc": "2.0", "id": r["id"], "result": "0x7a69"} for r in body]
                 else:
                     result = {"jsonrpc": "2.0", "id": body["id"], "result": "0x7a69"}
@@ -237,3 +254,103 @@ class TestProviderRetrySettings:
         methods = [r["method"] for r in server.requests]
         assert methods.count("eth_chainId") == 2
         assert len(methods) == 5
+
+
+RAW_TX = "0x02f86c0184"
+RAW_TX_HASH = raw_transaction_hash(RAW_TX)
+
+
+class TestAlreadyKnownAfterRetry:
+    @pytest.mark.parametrize(
+        "message", ("already known", "KNOWN TRANSACTION: 0x1234", "AlreadyKnown")
+    )
+    def test_retry_then_already_known_returns_hash(self, message):
+        with _FlakyServer(1) as server:
+            server.error = message
+            web3 = Web3(RetryingHTTPProvider(server.url, retry_settings=FAST))
+            response = web3.provider.make_request(RPCEndpoint("eth_sendRawTransaction"), [RAW_TX])
+
+        assert response["result"] == RAW_TX_HASH
+        assert len(server.requests) == 2
+
+    def test_already_known_on_first_attempt_is_an_error(self):
+        with _FlakyServer(0) as server:
+            server.error = "already known"
+            web3 = Web3(RetryingHTTPProvider(server.url, retry_settings=FAST))
+            response = web3.provider.make_request(RPCEndpoint("eth_sendRawTransaction"), [RAW_TX])
+
+        assert "error" in response
+        assert len(server.requests) == 1
+
+    def test_nonce_too_low_after_retry_is_an_error(self):
+        with _FlakyServer(1) as server:
+            server.error = "nonce too low"
+            web3 = Web3(RetryingHTTPProvider(server.url, retry_settings=FAST))
+            response = web3.provider.make_request(RPCEndpoint("eth_sendRawTransaction"), [RAW_TX])
+
+        assert "error" in response
+
+    def test_batch_retry_then_already_known_returns_hash(self):
+        with _FlakyServer(1, 503) as server:
+            server.error = "already known"
+            provider = RetryingHTTPProvider(server.url, retry_settings=FAST)
+            responses = provider.make_batch_request(
+                [("eth_chainId", []), ("eth_sendRawTransaction", [RAW_TX])]
+            )
+
+        results = {r["id"]: r for r in responses}
+        sent = {r["method"]: r["id"] for r in server.requests[-1]}
+        assert results[sent["eth_sendRawTransaction"]]["result"] == RAW_TX_HASH
+        # Other methods keep their error.
+        assert "error" in results[sent["eth_chainId"]]
+        assert len(server.requests) == 2
+
+    def test_batch_already_known_on_first_attempt_is_an_error(self):
+        with _FlakyServer(0) as server:
+            server.error = "already known"
+            provider = RetryingHTTPProvider(server.url, retry_settings=FAST)
+            responses = provider.make_batch_request([("eth_sendRawTransaction", [RAW_TX])])
+
+        assert "error" in responses[0]
+
+    def test_make_request_retry_then_already_known_returns_hash(self, ethereum):
+        # A plain HTTP provider, so the retry happens in `make_request` itself.
+        provider = EthereumNodeProvider(network=ethereum.local)
+        with _FlakyServer(1, 429, {"Retry-After": "0"}) as server:
+            server.error = "already known"
+            provider._web3 = Web3(HTTPProvider(server.url))
+            server.requests.clear()
+            assert provider.make_request("eth_sendRawTransaction", [RAW_TX]) == RAW_TX_HASH
+
+        assert len(server.requests) == 2
+
+    def test_make_request_already_known_on_first_attempt_raises(self, ethereum):
+        provider = EthereumNodeProvider(network=ethereum.local)
+        with _FlakyServer(0) as server:
+            server.error = "already known"
+            provider._web3 = Web3(HTTPProvider(server.url))
+            with pytest.raises(ProviderError, match="already known"):
+                provider.make_request("eth_sendRawTransaction", [RAW_TX])
+
+        assert len(server.requests) == 1
+
+    def test_make_request_through_retrying_provider(self, ethereum):
+        provider = EthereumNodeProvider(network=ethereum.local)
+        with _FlakyServer(1, 503, {"Retry-After": "0"}) as server:
+            provider._web3 = _create_web3(http_uri=server.url, retry_settings=FAST)
+            provider.make_request("eth_chainId")  # Connects the AutoProvider.
+            server.requests.clear()
+            server.error = "already known"
+            assert provider.make_request("eth_sendRawTransaction", [RAW_TX]) == RAW_TX_HASH
+
+        assert len(server.requests) == 2
+
+    def test_make_request_through_retrying_provider_first_attempt_raises(self, ethereum):
+        provider = EthereumNodeProvider(network=ethereum.local)
+        with _FlakyServer(0) as server:
+            provider._web3 = _create_web3(http_uri=server.url, retry_settings=FAST)
+            provider.make_request("eth_chainId")  # Connects the AutoProvider.
+            server.requests.clear()
+            server.error = "already known"
+            with pytest.raises(ProviderError, match="already known"):
+                provider.make_request("eth_sendRawTransaction", [RAW_TX])

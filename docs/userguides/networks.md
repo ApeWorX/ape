@@ -439,6 +439,8 @@ Ape automatically retries those requests with exponential backoff and jitter, an
 This covers requests made through `provider.make_request()`, as well as direct `provider.web3.eth.*` calls (including sending transactions) and batch requests made over HTTP.
 Once the retries run out, Ape raises `RateLimitRetryError`.
 
+If a retried `eth_sendRawTransaction` fails with an "already known" error (the node already has the transaction from an earlier attempt), Ape treats it as a success and returns the transaction hash. The same error on the first attempt is still raised.
+
 Configure retrying using the `retry` key of your provider's config, such as the `node` provider (all delays are in milliseconds):
 
 ```yaml

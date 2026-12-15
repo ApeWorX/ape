@@ -76,7 +76,13 @@ from ape.utils.basemodel import ManagerAccessMixin
 from ape.utils.misc import DEFAULT_MAX_RETRIES_TX, gas_estimation_error_message, to_int
 from ape.utils.rpc import RetrySettings, request_with_retry
 from ape_ethereum._print import CONSOLE_ADDRESS, console_contract
-from ape_ethereum.retry import RetryingHTTPProvider
+from ape_ethereum.retry import (
+    RAW_TRANSACTION_METHOD,
+    RetryingHTTPProvider,
+    count_http_sends,
+    is_already_known_error,
+    raw_transaction_hash,
+)
 from ape_ethereum.trace import CallTrace, TraceApproach, TransactionTrace
 from ape_ethereum.transactions import AccessList, AccessListTransaction, TransactionStatusEnum
 from ape_ethereum.utils import get_contract_logic_error
@@ -1424,10 +1430,32 @@ class Web3Provider(ProviderAPI, ABC):
     def _make_request_with_retry(self, rpc: str, parameters: Iterable | None = None) -> Any:
         # NOTE: Rate-limits that the web3 HTTP provider already retried surface as
         #   a `RateLimitRetryError`, which is not retried again here.
-        return request_with_retry(
-            lambda: self._make_request(rpc, parameters=parameters),
-            settings=self.retry_settings,
-        )
+        if rpc != RAW_TRANSACTION_METHOD:
+            return request_with_retry(
+                lambda: self._make_request(rpc, parameters=parameters),
+                settings=self.retry_settings,
+            )
+
+        params = list(parameters or [])
+        sends = 0
+
+        def make_request() -> Any:
+            nonlocal sends
+            sends += 1
+            # Also count re-sends made by web3.py's own HTTP retry within one attempt.
+            with count_http_sends(self.web3.provider) as http_sends:
+                try:
+                    return self._make_request(rpc, parameters=params)
+                except ProviderError as err:
+                    # An earlier attempt may have reached the node, so a retried raw send
+                    # that fails with "already known" counts as success.
+                    retried = sends > 1 or http_sends.count > 1
+                    if retried and params and is_already_known_error(err):
+                        return raw_transaction_hash(params[0])
+
+                    raise
+
+        return request_with_retry(make_request, settings=self.retry_settings)
 
     def _make_request(self, rpc: str, parameters: Iterable | None = None) -> Any:
         parameters = parameters or []
