@@ -153,6 +153,120 @@ A provider plugin connects Ape to a node or an RPC service.
 For Ethereum-based networks, subclass `Web3Provider` from `ape_ethereum.provider`, which already implements most of `ProviderAPI` on top of `web3.py`.
 Register the provider for each ecosystem and network it supports with the `ProviderPlugin` hook, as shown in [Registering API Classes](#registering-api-classes).
 
+### Choosing a base class
+
+```python
+from ape.api import ProviderAPI, SubprocessProvider, UpstreamProvider
+from ape_ethereum.provider import Web3Provider
+```
+
+- `ProviderAPI` (`ape.api.providers`) defines the interface every provider implements.
+  Most of its methods are abstract, such as `connect`, `disconnect`, `chain_id`, `get_block`, `send_transaction` and `make_request`.
+- `Web3Provider` (`ape_ethereum.provider`) implements `ProviderAPI` for Ethereum-based networks on top of `web3.py`.
+  It handles blocks, transactions, receipts, logs, gas estimation, tracing and error decoding, so most Ethereum provider plugins subclass it and only supply the connection details.
+- `UpstreamProvider` marks a provider that can also serve as the upstream node for forked networks.
+  Hosted RPC services such as Infura and Alchemy mix it in: `class Infura(Web3Provider, UpstreamProvider)`.
+- `SubprocessProvider` is for providers that start and manage a local node process, such as the development providers.
+
+### Connection details
+
+`Web3Provider` finds its endpoint from configuration, in this order: the `uri` (or `http_uri`, `ws_uri`, `ipc_path`) in the provider's settings, then the network-specific configuration, then a default.
+A hosted service usually builds the URI itself from the network and an API key, and overrides these properties:
+
+```python
+class MyProvider(Web3Provider, UpstreamProvider):
+    @property
+    def uri(self) -> str:
+        key = os.environ["MY_SERVICE_API_KEY"]
+        ecosystem = self.network.ecosystem.name
+        network = self.network.name
+        return f"https://{ecosystem}-{network}.example.com/{key}"
+
+    @property
+    def http_uri(self) -> str:
+        return self.uri
+
+    @property
+    def ws_uri(self) -> str | None:
+        # Return None when this network has no websocket endpoint.
+        return "wss" + self.uri[4:]
+```
+
+`ape-infura` and `ape-alchemy` both follow this pattern, including per-network host names and a list of networks that support websockets.
+
+### Connecting and disconnecting
+
+`Web3Provider.connect()` creates the `web3` instance from the URIs above, checks that it is reachable, verifies the chain ID against the network, and injects the proof-of-authority middleware when needed.
+Override `connect()` only when you need something extra, such as a custom `requests` session for authentication, as `ape-infura` does:
+
+```python
+def connect(self):
+    session = Session()
+    if secret := os.environ.get("MY_SERVICE_API_SECRET"):
+        session.auth = ("", secret)
+
+    self._web3 = Web3(
+        RetryingHTTPProvider(self.uri, session=session, retry_settings=self.retry_settings)
+    )
+    self._web3.eth.set_gas_price_strategy(rpc_gas_price_strategy)
+```
+
+When you replace `connect()` entirely, remember to set `self._web3`, and to apply any middleware your networks need.
+`disconnect()` should release the connection by setting `self._web3 = None` and clearing any cached per-connection state, such as API keys or cached URIs.
+
+Users connect with a context manager or explicitly:
+
+```python
+from ape import networks
+
+with networks.ethereum.mainnet.use_provider("my_provider"):
+    ...
+```
+
+### Registering networks
+
+Register the provider once for every ecosystem and network it supports.
+Keep the imports inside the hook so Ape can discover plugins quickly:
+
+```python
+from ape import plugins
+
+
+@plugins.register(plugins.ProviderPlugin)
+def providers():
+    from ape_my_provider.provider import MyProvider
+    from ape_my_provider.utils import NETWORKS
+
+    for ecosystem_name, network_names in NETWORKS.items():
+        for network_name in network_names:
+            yield ecosystem_name, network_name, MyProvider
+```
+
+The ecosystem and network names must match the names Ape knows, which for EVM networks come from `evmchains`.
+If your service uses different names in its host names, keep a mapping in the plugin, as `ape-infura` does with `INFURA_ECOSYSTEM_NAMES`.
+A network that Ape does not know can be added by the user as a custom network in `ape-config.yaml`.
+
+### Configuration
+
+Register a `PluginConfig` subclass with the `Config` hook to give your plugin its own section in `ape-config.yaml`:
+
+```python
+@plugins.register(plugins.Config)
+def config_class():
+    from ape_my_provider.config import MyProviderConfig
+
+    return MyProviderConfig
+```
+
+The section name is the plugin name, so `ape-my-provider` reads `my_provider:`.
+Inside the provider, `self.config` is the loaded plugin config and `self.settings` also includes any `provider_settings` passed at runtime.
+Environment variables named `APE_<PLUGIN>_<FIELD>` are read by `PluginConfig` automatically.
+
+### Errors
+
+`Web3Provider.make_request()` turns node errors into Ape exceptions, including decoded revert errors.
+If your service returns errors differently, override `get_virtual_machine_error()` to translate them, as `ape-infura` and `ape-alchemy` do.
+
 ### Rate-limit retries
 
 Ape retries requests that a node or RPC service rejects with HTTP `429` (rate-limited) or `503` (temporarily unavailable).
