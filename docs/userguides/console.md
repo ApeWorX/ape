@@ -53,6 +53,8 @@ Follow [this guide](./networks.html) for more information on networks in Ape.
 
 You can also create scripts to be included in the console namespace by adding a file (`ape_console_extras.py`) to your root project directory. All non-internal symbols from this file will be included in the console namespace. Internal symbols are prefixed by an underscore (`_`).
 
+Run `ape console --ignore-extras` to skip both the project and global `ape_console_extras.py` files for one session. The built-in Ape names remain available.
+
 An example file might look something like this:
 
 ```python
