@@ -1,4 +1,5 @@
 import json
+import os
 import warnings
 from collections.abc import Iterator
 from functools import cached_property
@@ -262,7 +263,7 @@ class KeyfileAccount(AccountAPI):
         keyfile_data["public_key"] = remove_0x_prefix(HexStr(public_key.hex()))
 
         # Store the public key so we don't have to derive it again.
-        self.keyfile_path.write_text(json.dumps(keyfile_data), encoding="utf8")
+        _write_keyfile(self.keyfile_path, keyfile_data)
 
         return public_key
 
@@ -304,9 +305,7 @@ class KeyfileAccount(AccountAPI):
         key = self.__signer.private_key
 
         passphrase = self._prompt_for_passphrase("Create new passphrase", confirmation_prompt=True)
-        self.keyfile_path.write_text(
-            json.dumps(EthAccount.encrypt(key, passphrase)), encoding="utf8"
-        )
+        _write_keyfile(self.keyfile_path, EthAccount.encrypt(key, passphrase))
 
     def delete(self):
         passphrase = self._prompt_for_passphrase(
@@ -413,6 +412,17 @@ class KeyfileAccount(AccountAPI):
         return self.__signer.remove_delegate(**txn_kwargs)
 
 
+def _write_keyfile(path: Path, keyfile: dict):
+    """Write keyfile data so that only the owner can read it."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "w", encoding="utf8") as file:
+        # The mode given to `os.open()` only applies to new files. Truncate only after
+        # chmod succeeds, so a failed chmod leaves the existing keyfile intact.
+        os.chmod(path, 0o600)
+        file.truncate()
+        file.write(json.dumps(keyfile))
+
+
 def _write_and_return_account(
     alias: str, passphrase: str, account: "LocalAccount"
 ) -> KeyfileAccount:
@@ -420,7 +430,7 @@ def _write_and_return_account(
     path = ManagerAccessMixin.account_manager.containers["accounts"].data_folder.joinpath(
         f"{alias}.json"
     )
-    path.write_text(json.dumps(EthAccount.encrypt(account.key, passphrase)), encoding="utf8")
+    _write_keyfile(path, EthAccount.encrypt(account.key, passphrase))
 
     return KeyfileAccount(keyfile_path=path)
 

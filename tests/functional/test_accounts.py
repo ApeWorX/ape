@@ -1,3 +1,5 @@
+import os
+import stat
 from os import environ
 
 import pytest
@@ -1172,6 +1174,22 @@ def test_import_account_from_private_key_insecure_passphrase(delete_account_afte
     simple_alias = "iafpksimpleaccount"
     with delete_account_after(simple_alias), pytest.warns(UserWarning, match="simple"):
         import_account_from_private_key(simple_alias, "simple", PRIVATE_KEY)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="File modes are POSIX-only")
+def test_keyfile_is_only_readable_by_owner(runner, delete_account_after):
+    alias = "keyfilemodetester"
+    with delete_account_after(alias):
+        account, _ = generate_account(alias, PASSPHRASE)
+        assert stat.S_IMODE(account.keyfile_path.stat().st_mode) == 0o600
+
+        # Keyfiles written by older versions are tightened when re-written.
+        account.keyfile_path.chmod(0o644)
+        with runner.isolation(input=f"{PASSPHRASE}\nN\n{PASSPHRASE}\n{PASSPHRASE}\n"):
+            account.change_password()
+
+        assert stat.S_IMODE(account.keyfile_path.stat().st_mode) == 0o600
+        account.unlock(PASSPHRASE)
 
 
 def test_load(account_manager, keyfile_account):
