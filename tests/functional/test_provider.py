@@ -463,7 +463,9 @@ def test_get_virtual_machine_error_rpc_dict_custom_error(
         abi, error_caller_contract.address, 123
     )
     payload = {"code": 3, "message": "execution reverted", "data": to_hex(revert_data)}
-    exception = Web3RPCError(repr(payload) if as_str else payload)
+    exception = Web3RPCError(
+        repr(payload) if as_str else payload  # type: ignore[arg-type]
+    )
     provider = EthereumNodeProvider(network=ethereum.local)
     actual = provider.get_virtual_machine_error(exception, txn=nested_error_txn)
     assert isinstance(actual, CustomError)
@@ -494,7 +496,9 @@ def test_estimate_gas_cost_decodes_custom_error(
     )
     hex_data = to_hex(revert_data)
     exc = (
-        Web3RPCError({"code": 3, "message": "execution reverted", "data": hex_data})
+        Web3RPCError(
+            {"code": 3, "message": "execution reverted", "data": hex_data}  # type: ignore[arg-type]
+        )
         if exc_kind == "rpc_dict"
         else ContractCustomError(hex_data, data=hex_data)
     )
@@ -512,13 +516,17 @@ def test_get_virtual_machine_error_preserves_non_revert_errors_with_data(ethereu
     provider = EthereumNodeProvider(network=ethereum.local)
 
     out_of_gas = provider.get_virtual_machine_error(
-        Web3RPCError({"code": -32_000, "message": "out of gas", "data": "0x"})
+        Web3RPCError(
+            {"code": -32_000, "message": "out of gas", "data": "0x"}  # type: ignore[arg-type]
+        )
     )
     assert isinstance(out_of_gas, OutOfGasError)
     assert not isinstance(out_of_gas, ContractLogicError)
 
     insufficient = provider.get_virtual_machine_error(
-        Web3RPCError({"code": -32_000, "message": "insufficient funds", "data": "0x"})
+        Web3RPCError(
+            {"code": -32_000, "message": "insufficient funds", "data": "0x"}  # type: ignore[arg-type]
+        )
     )
     assert isinstance(insufficient, VirtualMachineError)
     assert not isinstance(insufficient, ContractLogicError)
