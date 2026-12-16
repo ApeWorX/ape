@@ -962,14 +962,18 @@ class ContractEvent(BaseInterfaceModel):
         if required_confirmations is None:
             required_confirmations = self.provider.network.required_confirmations
 
-        # NOTE: We process historical blocks separately here to minimize rpc calls
-        height = max(self.chain_manager.blocks.height - required_confirmations, 0)
-        if start_block and height > 0 and start_block < height:
-            yield from self.range(start_block, height)
-            start_block = height + 1
-
         if search_topics:
             search_topic_kwargs.update(search_topics)
+
+        # NOTE: We process historical blocks separately here to minimize rpc calls.
+        #   The poller starts after the confirmed height it sees when it starts, so catch
+        #   up to the confirmed height inclusively, again for blocks confirmed meanwhile.
+        if start_block is not None:
+            height = max(self.chain_manager.blocks.height - required_confirmations, 0)
+            while start_block <= height:
+                yield from self.range(start_block, height + 1, search_topics=search_topic_kwargs)
+                start_block = height + 1
+                height = max(self.chain_manager.blocks.height - required_confirmations, 0)
 
         topics = encode_topics(self.abi, search_topic_kwargs)
 
