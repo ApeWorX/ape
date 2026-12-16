@@ -461,7 +461,9 @@ class LogInputABICollection:
 
     def decode(self, topics: list[str], data: str | bytes, use_hex_on_fail: bool = False) -> dict:
         decoded = {}
-        for abi, topic_value in zip(self.topic_abi_types, topics[1:], strict=True):
+        # Anonymous events have no signature topic. Indexed values start at topics[0].
+        indexed_topics = topics if self.abi.anonymous else topics[1:]
+        for abi, topic_value in zip(self.topic_abi_types, indexed_topics, strict=True):
             # reference types as indexed arguments are written as a hash
             # https://docs.soliditylang.org/en/v0.8.15/contracts.html#events
             abi_type = "bytes32" if is_dynamic_sized_type(abi.type) else abi.canonical_type

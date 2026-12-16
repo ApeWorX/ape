@@ -3,11 +3,13 @@ import re
 from typing import Any, ClassVar, cast
 
 import pytest
+from eth_abi import encode
 from eth_pydantic_types import HexBytes, HexBytes32
 from eth_typing import HexAddress, HexStr
 from ethpm_types import ContractType, ErrorABI
 from ethpm_types.abi import ABIType, EventABI, MethodABI
 from evm_trace import CallTreeNode, CallType
+from web3 import Web3
 
 from ape.api.networks import ForkedNetworkAPI, NetworkAPI
 from ape.exceptions import CustomError, DecodingError, NetworkError, NetworkNotFoundError
@@ -325,6 +327,168 @@ def test_decode_logs(ethereum, vyper_contract_instance, removed):
 def test_decode_logs_empty_list(ethereum, event_abi):
     actual = [x for x in ethereum.decode_logs([], event_abi)]
     assert actual == []
+
+
+def _anonymous_event(name, *inputs, anonymous=True):
+    return {
+        "name": name,
+        "type": "event",
+        "anonymous": anonymous,
+        "inputs": [{"name": n, "type": t, "indexed": i, "internalType": t} for n, t, i in inputs],
+    }
+
+
+def _abi(name, *inputs, anonymous=True):
+    return EventABI.model_validate(_anonymous_event(name, *inputs, anonymous=anonymous))
+
+
+def _anon_log(topics, data, address="0x274b028b03A250cA03644E6c578D81f019eE1323", log_index=0):
+    return {
+        "address": address,
+        "topics": topics,
+        "data": data,
+        "blockNumber": 1,
+        "blockHash": "0x" + "22" * 32,
+        "transactionHash": "0x" + "11" * 32,
+        "transactionIndex": 0,
+        "logIndex": log_index,
+    }
+
+
+# Vat LogNote, tx 0x3140f64710541288b15abf38f226fb79b9b28f0fdd2dea779ac0f445f00d46a8 log 127.
+_VAT_LOGNOTE_ABI = _anonymous_event(
+    "LogNote",
+    ("sig", "bytes4", True),
+    ("arg1", "bytes32", True),
+    ("arg2", "bytes32", True),
+    ("arg3", "bytes32", True),
+    ("data", "bytes", False),
+)
+_VAT_LOG = _anon_log(
+    [
+        "0xbb35783b00000000000000000000000000000000000000000000000000000000",
+        "0x0000000000000000000000003c0f895007ca717aa01c8693e59df1e8c3777feb",
+        "0x000000000000000000000000a188eec8f81263234da3622a406892f3d630f98c",
+        "0x0000000000000000000000033867e9c79ba66c759e412cb75b17da8000000000",
+    ],
+    "0x000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000e0bb35783b0000000000000000000000003c0f895007ca717aa01c8693e59df1e8c3777feb000000000000000000000000a188eec8f81263234da3622a406892f3d630f98c0000000000000000000000033867e9c79ba66c759e412cb75b17da800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    address="0x35D1b3F3D7966A1DFe207aa4514C12a259A0492B",
+    log_index=127,
+)
+# Pot LogNote, tx 0x5603f4ff052301ba8b3f26d842b94e638f908d6fe92d29ccf9c134d5f8235ab1 log 36.
+_POT_LOGNOTE_ABI = _anonymous_event(
+    "LogNote",
+    ("sig", "bytes4", True),
+    ("usr", "address", True),
+    ("arg1", "bytes32", True),
+    ("arg2", "bytes32", True),
+    ("data", "bytes", False),
+)
+_POT_LOG = _anon_log(
+    [
+        "0x9f678cca00000000000000000000000000000000000000000000000000000000",
+        "0x00000000000000000000000083f20f44975d03b1b09e64809b757c47f942beea",
+        "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "0x0000000000000000000000000000000000000000000000000000000000000000",
+    ],
+    "0x000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000e09f678cca00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    address="0x197E90f9FAD81970bA7976f33CbD77088E5D7cf7",
+    log_index=36,
+)
+
+
+def _assert_log_matches_web3(ethereum, log, event_abi):
+    decoded = list(ethereum.decode_logs([log], EventABI.model_validate(event_abi)))
+    assert len(decoded) == 1
+    event = decoded[0]
+    assert (event.event_name, event.log_index, event.contract_address) == (
+        "LogNote",
+        log["logIndex"],
+        log["address"],
+    )
+    contract = Web3().eth.contract(address=log["address"], abi=[event_abi])
+    expected = contract.events.LogNote().process_log(log)
+    assert event.event_name == expected["event"]
+    for name, web3_value in expected["args"].items():
+        actual = event.event_arguments[name]
+        if isinstance(web3_value, (bytes, bytearray)) or isinstance(actual, (bytes, bytearray)):
+            assert HexBytes(actual) == HexBytes(web3_value), name
+        else:
+            assert actual == web3_value, name
+
+
+@pytest.mark.parametrize(
+    ("log", "event_abi"),
+    [(_VAT_LOG, _VAT_LOGNOTE_ABI), (_POT_LOG, _POT_LOGNOTE_ABI)],
+    ids=("vat", "pot"),
+)
+def test_decode_logs_anonymous_lognote(ethereum, log, event_abi):
+    _assert_log_matches_web3(ethereum, log, event_abi)
+
+
+def test_decode_logs_anonymous_keeps_first_match(ethereum):
+    first = _abi("First", ("x", "uint256", True))
+    second = _abi("Second", ("y", "uint256", True))
+    log = _anon_log(["0x" + "00" * 31 + "01"], "0x")
+    decoded = list(ethereum.decode_logs([log], first, second))
+    assert [(event.event_name, event.x) for event in decoded] == [("First", 1)]
+    swapped = list(ethereum.decode_logs([log], second, first))
+    assert [(event.event_name, event.y) for event in swapped] == [("Second", 1)]
+    too_many = {**log, "topics": [*log["topics"], log["topics"][0]]}
+    assert list(ethereum.decode_logs([too_many], first)) == []
+    needs_data = _abi("NeedsData", ("x", "uint256", True), ("blob", "bytes", False))
+    assert list(ethereum.decode_logs([log], needs_data)) == []
+
+
+def test_decode_logs_anonymous_requires_exact_data(ethereum):
+    topic = "0x" + "00" * 31 + "01"
+    one = _abi("One", ("x", "uint256", True), ("a", "uint256", False))
+    two = _abi("Two", ("x", "uint256", True), ("a", "uint256", False), ("b", "uint256", False))
+    indexed_only = _abi("Indexed", ("x", "uint256", True))
+    blob = _abi("Blob", ("x", "uint256", True), ("b", "bytes", False))
+    exact = _anon_log([topic], "0x" + encode(["uint256"], [7]).hex())
+    decoded = list(ethereum.decode_logs([exact], one))
+    assert [(event.event_name, event.a) for event in decoded] == [("One", 7)]
+    longer = _anon_log([topic], "0x" + encode(["uint256", "uint256"], [7, 8]).hex())
+    assert list(ethereum.decode_logs([longer], one)) == []
+    assert list(ethereum.decode_logs([longer], indexed_only)) == []
+    picked = list(ethereum.decode_logs([longer], one, two))
+    assert [(event.event_name, event.a, event.b) for event in picked] == [("Two", 7, 8)]
+    assert [event.event_name for event in ethereum.decode_logs([longer], two, one)] == ["Two"]
+
+    short = _anon_log([topic], "0x" + "00" * 16)
+    malformed = _anon_log([topic], "0x" + "00" * 32)
+    # Missing bytes padding decodes with strict=False. That retry is not a match.
+    truncated = _anon_log([topic], "0x" + encode(["bytes"], [b"hi"])[:-10].hex())
+    assert list(ethereum.decode_logs([short], one)) == []
+    assert list(ethereum.decode_logs([malformed], blob)) == []
+    assert list(ethereum.decode_logs([truncated], blob)) == []
+
+
+def test_decode_logs_signed_event_beats_anonymous_candidate(ethereum):
+    """A signature hit stays on the signed path even if an anonymous ABI also fits."""
+    signed = _abi(
+        "NumberChange",
+        ("b", "bytes32", False),
+        ("prevNum", "uint256", False),
+        ("dynData", "string", False),
+        ("newNum", "uint256", True),
+        ("dynIndexed", "string", True),
+        anonymous=False,
+    )
+    anonymous = _abi(
+        "Anon",
+        ("a", "bytes32", True),
+        ("b", "bytes32", True),
+        ("c", "uint256", True),
+        ("tail", "bytes32", False),
+        ("n", "uint256", False),
+        ("s", "string", False),
+    )
+    anon_only = list(ethereum.decode_logs([LOG], anonymous))
+    assert [event.event_name for event in anon_only] == ["Anon"]
+    decoded = list(ethereum.decode_logs([LOG], anonymous, signed))
+    assert [(event.event_name, event.newNum) for event in decoded] == [("NumberChange", 6)]
 
 
 def test_decode_logs_with_struct_from_interface(ethereum):
