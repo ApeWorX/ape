@@ -7,7 +7,12 @@ from rich.tree import Tree
 
 from ape.exceptions import ContractLogicError, OutOfGasError
 from ape.utils import ManagerAccessMixin
-from ape_ethereum.transactions import DynamicFeeTransaction, Receipt, TransactionStatusEnum
+from ape_ethereum.transactions import (
+    DynamicFeeTransaction,
+    Receipt,
+    SharedBlobReceipt,
+    TransactionStatusEnum,
+)
 
 if TYPE_CHECKING:
     from ape.api import ReceiptAPI
@@ -244,6 +249,29 @@ def test_receipt_raise_for_status_out_of_gas_error(mocker, ethereum):
         receipt.raise_for_status()
 
     assert err.value.txn == receipt
+
+
+def test_shared_blob_receipt_total_fees_paid_includes_blob_fee(mocker, ethereum):
+    """Type-3 senders pay blob gas on top of execution gas."""
+    gas_used = 143756
+    gas_price = 404082585
+    blob_gas_used = 393216
+    blob_gas_price = 9895067
+    txn = ethereum.create_transaction(type=3)
+    receipt = SharedBlobReceipt(
+        provider=mocker.MagicMock(),
+        txn_hash="0xf32e68c76b906a4e027b2024fb548c6c7b49346be2837d7910e1d72c7132959d",
+        gas_limit=gas_used,
+        gas_used=gas_used,
+        status=TransactionStatusEnum.NO_ERROR,
+        gas_price=gas_price,
+        block_number=0,
+        transaction=txn,
+        blobGasUsed=blob_gas_used,
+        blobGasPrice=blob_gas_price,
+    )
+
+    assert receipt.total_fees_paid == gas_used * gas_price + blob_gas_used * blob_gas_price
 
 
 def test_receipt_chain_id(invoke_receipt, eth_tester_provider):
