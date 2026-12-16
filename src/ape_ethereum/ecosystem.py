@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 import rlp  # type: ignore
 from cchecksum import to_checksum_address
 from eth_abi import decode, encode
+from eth_abi.exceptions import DecodingError as EthABIDecodingError
 from eth_abi.exceptions import (
-    DecodingError as EthABIDecodingError,
     EncodingError,
     InsufficientDataBytes,
     NonEmptyPaddingBytes,
