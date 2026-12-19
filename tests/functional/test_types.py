@@ -124,6 +124,37 @@ def test_topic_filter_encoding():
     ]
 
 
+@pytest.mark.parametrize(
+    "new_version",
+    (
+        [
+            "0x8c44Cc5c0f5CD2f7f17B9Aca85d456df25a61Ae8",
+            "0x2222222222222222222222222222222222222222",
+        ],
+        (
+            "0x8c44Cc5c0f5CD2f7f17B9Aca85d456df25a61Ae8",
+            "0x2222222222222222222222222222222222222222",
+        ),
+        [
+            "0x8c44Cc5c0f5CD2f7f17B9Aca85d456df25a61Ae8",
+            HexBytes("0x2222222222222222222222222222222222222222"),
+        ],
+    ),
+    ids=("list", "tuple", "mixed"),
+)
+def test_topic_filter_encoding_address_alternatives(new_version):
+    event_abi = EventABI.model_validate_json(RAW_EVENT_ABI)
+    log_filter = LogFilter.from_event(event=event_abi, search_topics={"newVersion": new_version})
+    assert log_filter.topic_filter == [
+        "0x100b69bb6b504e1252e36b375233158edee64d071b399e2f81473a695fd1b021",
+        None,
+        [
+            "0x0000000000000000000000008c44cc5c0f5cd2f7f17b9aca85d456df25a61ae8",
+            "0x0000000000000000000000002222222222222222222222222222222222222222",
+        ],
+    ]
+
+
 def test_log_filter_model_validate_coerces_nones():
     log_filter = LogFilter.model_validate(
         {"addresses": None, "events": None, "topic_filter": None, "selectors": None}
