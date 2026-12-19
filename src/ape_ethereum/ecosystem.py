@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 import rlp  # type: ignore
 from cchecksum import to_checksum_address
 from eth_abi import decode, encode
+from eth_abi.exceptions import DecodingError as ABIDecodingError
 from eth_abi.exceptions import InsufficientDataBytes, NonEmptyPaddingBytes
 from eth_pydantic_types import HexBytes
 from eth_typing import Hash32, HexStr
@@ -30,6 +31,7 @@ from ape.api.networks import EcosystemAPI
 from ape.api.providers import BlockAPI
 from ape.contracts.base import ContractCall, ContractContainer
 from ape.exceptions import (
+    AmbiguousCustomError,
     ApeException,
     APINotImplementedError,
     ConversionError,
@@ -1517,7 +1519,7 @@ class Ethereum(EcosystemAPI):
         data: HexBytes,
         address: AddressType,
         **kwargs,
-    ) -> CustomError | None:
+    ) -> CustomError | AmbiguousCustomError | None:
         return (
             self._decode_custom_error_at(data, address, **kwargs)
             or self._decode_custom_error_from_trace(data, address, **kwargs)
@@ -1571,7 +1573,9 @@ class Ethereum(EcosystemAPI):
 
         return self._decode_custom_error_at(data, last_addr, **kwargs)
 
-    def _decode_custom_error_by_selector(self, data: HexBytes, **kwargs) -> CustomError | None:
+    def _decode_custom_error_by_selector(
+        self, data: HexBytes, **kwargs
+    ) -> CustomError | AmbiguousCustomError | None:
         selector = data[:4]
         matches_by_signature: dict[str, tuple[ContractType, ErrorABI]] = {}
         for contract_type in self._get_known_contract_types():
@@ -1579,13 +1583,29 @@ class Ethereum(EcosystemAPI):
                 abi = contract_type.errors[selector]
                 matches_by_signature.setdefault(abi.selector, (contract_type, abi))
 
-        if len(matches_by_signature) != 1:
+        if not matches_by_signature:
             return None
 
-        contract_type, abi = next(iter(matches_by_signature.values()))
-        error_cls = ContractContainer(contract_type)._create_custom_error_type(abi)
-        inputs = self.decode_calldata(abi, data[4:])
-        return error_cls(abi, inputs, **_get_custom_error_kwargs(kwargs))
+        elif len(matches_by_signature) == 1:
+            contract_type, abi = next(iter(matches_by_signature.values()))
+            error_cls = ContractContainer(contract_type)._create_custom_error_type(abi)
+            inputs = self.decode_calldata(abi, data[4:])
+            return error_cls(abi, inputs, **_get_custom_error_kwargs(kwargs))
+
+        candidates = []
+        for signature in sorted(matches_by_signature):
+            _, abi = matches_by_signature[signature]
+            try:
+                candidate_inputs: dict | None = self.decode_calldata(abi, data[4:])
+            except (ABIDecodingError, DecodingError, UnicodeDecodeError):
+                # Not this candidate's encoding; still list it, by signature only.
+                candidate_inputs = None
+
+            candidates.append((abi, candidate_inputs))
+
+        return AmbiguousCustomError(
+            to_hex(selector), candidates, **_get_custom_error_kwargs(kwargs)
+        )
 
     def _get_known_contract_types(self) -> Iterator["ContractType"]:
         """
@@ -1619,7 +1639,9 @@ def _get_custom_error_kwargs(
     kwargs: dict, contract_address: AddressType | None = None
 ) -> dict[str, Any]:
     error_kwargs = {
-        key: value for key, value in kwargs.items() if key in ("trace", "txn", "source_traceback")
+        key: value
+        for key, value in kwargs.items()
+        if key in ("trace", "txn", "source_traceback", "base_err")
     }
     if contract_address:
         error_kwargs["contract_address"] = contract_address
