@@ -11,6 +11,7 @@ from evmchains import PUBLIC_CHAIN_META
 from pydantic import Field, model_validator
 
 from ape.exceptions import (
+    AmbiguousCustomError,
     CustomError,
     NetworkError,
     NetworkMismatchError,
@@ -700,7 +701,7 @@ class EcosystemAPI(ExtraAttributesMixin, BaseInterfaceModel):
         data: HexBytes,
         address: AddressType,
         **kwargs,
-    ) -> CustomError | None:
+    ) -> CustomError | AmbiguousCustomError | None:
         """
         Decode a custom error class from an ABI defined in a contract.
 
@@ -712,7 +713,8 @@ class EcosystemAPI(ExtraAttributesMixin, BaseInterfaceModel):
             **kwargs: Additional init kwargs for the custom error class.
 
         Returns:
-            CustomError | None: If it able to decode one, else ``None``.
+            CustomError | AmbiguousCustomError | None: If it able to decode one, an
+            ``AmbiguousCustomError`` when several known errors match, else ``None``.
         """
 
     def _get_request_headers(self) -> RPCHeaders:

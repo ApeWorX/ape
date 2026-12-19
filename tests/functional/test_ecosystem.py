@@ -10,8 +10,15 @@ from ethpm_types import ContractType, ErrorABI
 from ethpm_types.abi import ABIType, EventABI, MethodABI
 from evm_trace import CallTreeNode, CallType
 
+from ape import reverts
 from ape.api.networks import ForkedNetworkAPI, NetworkAPI
-from ape.exceptions import CustomError, DecodingError, NetworkError, NetworkNotFoundError
+from ape.exceptions import (
+    AmbiguousCustomError,
+    CustomError,
+    DecodingError,
+    NetworkError,
+    NetworkNotFoundError,
+)
 from ape.types.address import AddressType
 from ape.types.gas import AutoGasLimit
 from ape.types.units import CurrencyValueComparable
@@ -1229,8 +1236,15 @@ def test_decode_custom_error_selector_not_found(chain, ethereum):
     assert actual is None
 
 
+COLLIDING_ERROR_ADDRESSES = (
+    "0x6fC91A3afd70395Cd496C647d5a6CC9D4B2b7FAD",
+    "0x7fC91A3afd70395Cd496C647d5a6CC9D4B2b7FAD",
+    "0x8fC91A3afd70395Cd496C647d5a6CC9D4B2b7FAD",
+)
+
+
 @pytest.fixture
-def colliding_error_contract_types():
+def colliding_error_contract_types(chain):
     # `burn(uint256)` and `collate_propagate_storage(bytes16)` share selector `0x42966c68`.
     burn = ErrorABI(type="error", name="burn", inputs=[ABIType(name="amount", type="uint256")])
     collate = ErrorABI(
@@ -1238,10 +1252,12 @@ def colliding_error_contract_types():
         name="collate_propagate_storage",
         inputs=[ABIType(name="data", type="bytes16")],
     )
-    return (
+    yield (
         ContractType(contractName="Burner", abi=[burn]),
         ContractType(contractName="Collator", abi=[collate]),
     )
+    for address in COLLIDING_ERROR_ADDRESSES:
+        del chain.contracts.contract_types[address]
 
 
 def test_decode_custom_error_from_nested_call_on_gas_estimation(
@@ -1260,13 +1276,45 @@ def test_decode_custom_error_ambiguous_selector(chain, ethereum, colliding_error
     target = cast(AddressType, "0x5fC91A3afd70395Cd496C647d5a6CC9D4B2b7FAD")
     burn_type, collate_type = colliding_error_contract_types
 
-    chain.contracts.contract_types["0x6fC91A3afd70395Cd496C647d5a6CC9D4B2b7FAD"] = burn_type
+    burner, collator, burner_copy = COLLIDING_ERROR_ADDRESSES
+    chain.contracts.contract_types[burner] = burn_type
+    # The same signature in another contract type is still a single match.
+    chain.contracts.contract_types[burner_copy] = burn_type.model_copy(update={"name": "Copy"})
     actual = ethereum.decode_custom_error(data, target)
     assert isinstance(actual, CustomError)
     assert actual.inputs == {"amount": 5}
 
-    chain.contracts.contract_types["0x7fC91A3afd70395Cd496C647d5a6CC9D4B2b7FAD"] = collate_type
-    assert ethereum.decode_custom_error(data, target) is None
+    chain.contracts.contract_types[collator] = collate_type
+    base_err = ValueError("raw revert")
+    actual = ethereum.decode_custom_error(data, target, base_err=base_err)
+    assert isinstance(actual, AmbiguousCustomError)
+    assert actual.base_err is base_err
+    # `uint256(5)` has non-empty padding as `bytes16`, so that candidate cannot decode.
+    assert actual.candidates == [
+        (burn_type.errors[0], {"amount": 5}),
+        (collate_type.errors[0], None),
+    ]
+    assert "known errors: burn(amount=5), collate_propagate_storage(bytes16 data)" in str(actual)
+    with pytest.raises(AssertionError), reverts(burn_type.errors[0]):
+        raise actual
+
+
+def test_decode_custom_error_ambiguous_selector_decodes_each_candidate(
+    chain, ethereum, colliding_error_contract_types
+):
+    data = HexBytes(f"0x42966c68{'ab' * 16}{'00' * 16}")
+    target = cast(AddressType, "0x5fC91A3afd70395Cd496C647d5a6CC9D4B2b7FAD")
+    burn_type, collate_type = colliding_error_contract_types
+    burner, collator, _ = COLLIDING_ERROR_ADDRESSES
+    # Cache in reverse order to show candidates are sorted by signature.
+    chain.contracts.contract_types[collator] = collate_type
+    chain.contracts.contract_types[burner] = burn_type
+    actual = ethereum.decode_custom_error(data, target)
+    assert isinstance(actual, AmbiguousCustomError)
+    assert actual.candidates == [
+        (burn_type.errors[0], {"amount": int(f"{'ab' * 16}{'00' * 16}", 16)}),
+        (collate_type.errors[0], {"data": HexBytes("ab" * 16)}),
+    ]
 
 
 def test_enrich_trace(ethereum, vyper_contract_instance, owner):
