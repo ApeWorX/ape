@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from eth_pydantic_types import HexBytes
 
 from ape.contracts import ContractContainer
-from ape.exceptions import CompilerError, ContractLogicError, CustomError
+from ape.exceptions import AmbiguousCustomError, CompilerError, ContractLogicError, CustomError
 from ape.logging import logger
 from ape.managers.base import BaseManager
 from ape.utils.basemodel import (
@@ -299,7 +299,9 @@ class CompilerManager(BaseManager, ExtraAttributesMixin):
         # No further enrichment.
         return err
 
-    def get_custom_error(self, err: ContractLogicError) -> CustomError | None:
+    def get_custom_error(
+        self, err: ContractLogicError
+    ) -> CustomError | AmbiguousCustomError | None:
         """
         Get a custom error for the given contract logic error using the contract-type
         found from address-data in the error. Returns ``None`` if the given error is
@@ -311,7 +313,8 @@ class CompilerManager(BaseManager, ExtraAttributesMixin):
               as a custom error.
 
         Returns:
-            :class:`~ape.exceptions.CustomError` | None
+            :class:`~ape.exceptions.CustomError` |
+            :class:`~ape.exceptions.AmbiguousCustomError` | None
         """
         message = err.revert_message
         if not message.startswith("0x") or not (address := err.address):
