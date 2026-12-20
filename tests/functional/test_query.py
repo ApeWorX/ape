@@ -70,6 +70,34 @@ def test_transaction_contract_event_query_starts_query_at_deploy_tx(
     assert df_events.event_name[0] == "FooHappened"
 
 
+def test_contract_event_query_negative_start_block(
+    chain, contract_instance, owner, eth_tester_provider
+):
+    for number in range(1, 5):
+        contract_instance.setNumber(number, sender=owner)
+
+    df_events = contract_instance.NumberChange.query("block_number", start_block=-2)
+
+    assert list(df_events["block_number"]) == [
+        chain.blocks[-2].number,
+        chain.blocks[-1].number,
+    ]
+
+
+def test_contract_event_query_negative_stop_block(
+    chain, contract_instance, owner, eth_tester_provider
+):
+    contract_instance.setNumber(1, sender=owner)
+    start_block = chain.blocks.height
+    contract_instance.setNumber(2, sender=owner)
+
+    df_events = contract_instance.NumberChange.query(
+        "block_number", start_block=start_block, stop_block=-1
+    )
+
+    assert chain.blocks.height in list(df_events["block_number"])
+
+
 class Model(BaseInterfaceModel):
     number: int
     timestamp: int

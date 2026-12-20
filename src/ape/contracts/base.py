@@ -771,13 +771,13 @@ class ContractEvent(BaseInterfaceModel):
 
         HEAD = self.chain_manager.blocks.height
         if start_block < 0:
-            start_block = HEAD + start_block
+            start_block = HEAD + 1 + start_block
 
         if stop_block is None:
             stop_block = HEAD
 
         elif stop_block < 0:
-            stop_block = HEAD + stop_block
+            stop_block = HEAD + 1 + stop_block
 
         elif stop_block > HEAD:
             raise ChainError(
