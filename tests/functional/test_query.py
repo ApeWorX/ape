@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 
 from ape.api.query import validate_and_expand_columns
+from ape.exceptions import ChainError
 from ape.utils import DEFAULT_TEST_CHAIN_ID, BaseInterfaceModel
 
 
@@ -96,6 +97,17 @@ def test_contract_event_query_negative_stop_block(
     )
 
     assert chain.blocks.height in list(df_events["block_number"])
+
+
+def test_contract_event_query_too_negative_start_block(
+    chain, contract_instance, owner, eth_tester_provider
+):
+    for number in range(1, 5):
+        contract_instance.setNumber(number, sender=owner)
+
+    too_negative = -(chain.blocks.height + 2)
+    with pytest.raises(ChainError, match="before genesis"):
+        contract_instance.NumberChange.query("block_number", start_block=too_negative)
 
 
 class Model(BaseInterfaceModel):

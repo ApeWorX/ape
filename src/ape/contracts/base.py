@@ -772,12 +772,20 @@ class ContractEvent(BaseInterfaceModel):
         HEAD = self.chain_manager.blocks.height
         if start_block < 0:
             start_block = HEAD + 1 + start_block
+            if start_block < 0:
+                raise ChainError(
+                    "Negative start_block resolves before genesis (block 0)."
+                )
 
         if stop_block is None:
             stop_block = HEAD
 
         elif stop_block < 0:
             stop_block = HEAD + 1 + stop_block
+            if stop_block < 0:
+                raise ChainError(
+                    "Negative stop_block resolves before genesis (block 0)."
+                )
 
         elif stop_block > HEAD:
             raise ChainError(
