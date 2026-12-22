@@ -323,7 +323,7 @@ def test_ecosystems_include_custom(networks, custom_networks_config_dict, projec
 
 
 def test_ecosystems_when_custom_has_bad_base_ecosystem(
-    networks, custom_networks_config_dict, project
+    networks, custom_networks_config_dict, project, ape_caplog
 ):
     data = copy.deepcopy(custom_networks_config_dict)
     eco_name = "custom-ecosystem-bad"
@@ -333,13 +333,32 @@ def test_ecosystems_when_custom_has_bad_base_ecosystem(
     # The plugin base is for the class-implementation. If it is not a real plugin,
     # it should fail nicely.
     data["networks"]["custom"][0]["base_ecosystem_plugin"] = eco_plugin_name
+    # The first entry decides the ecosystem class, so a later valid one doesn't load it.
+    data["networks"]["custom"].append(
+        {**data["networks"]["custom"][0], "name": "apenet2", "base_ecosystem_plugin": "ethereum"}
+    )
     expected = (
         rf"Custom network '{eco_name}:apenet' specified unknown "
         rf"base-ecosystem class '{eco_plugin_name}'\. "
         rf"Are you missing plugin 'ape-{eco_plugin_name}'\?"
     )
-    with project.temp_config(**data), pytest.raises(NetworkError, match=expected):
-        _ = networks.ecosystems
+    with project.temp_config(**data):
+        # Other ecosystems still work.
+        assert eco_name not in networks.ecosystems
+        assert any(f"'ape-{eco_plugin_name}'?" in m for m in ape_caplog.messages)
+        assert networks.ethereum.name == "ethereum"
+        assert networks.get_ecosystem("arbitrum").name == "arbitrum"
+        assert "ethereum:local:test" in networks.get_network_choices()
+
+        # Only fails when requesting the bad ecosystem.
+        with pytest.raises(NetworkError, match=expected):
+            networks.get_ecosystem(eco_name)
+        with pytest.raises(AttributeError, match=expected):
+            _ = getattr(networks, eco_name)
+        with pytest.raises(NetworkError, match=expected):
+            _ = list(networks.get_network_choices(ecosystem_filter=eco_name))
+        with pytest.raises(NetworkError, match=expected):
+            networks.get_provider_from_choice(f"{eco_name}:apenet")
 
 
 def test_fork_network_not_forkable(networks, eth_tester_provider):
@@ -484,6 +503,31 @@ def test_custom_networks_defined_in_non_local_project(custom_networks_config_dic
 
         network = ecosystem.get_network(net_name)
         assert network.name == net_name
+
+
+def test_custom_networks_defined_in_non_local_project_recreated(
+    networks, custom_networks_config_dict
+):
+    """
+    Showing re-creating a project with custom networks (as isolating or installing
+    it does) does not make its networks clash with themselves.
+    """
+    net_name = "customnetdefinedinrecreatedproj"
+    custom_networks = copy.deepcopy(custom_networks_config_dict)
+    custom_networks["networks"]["custom"] = [custom_networks["networks"]["custom"][0]]
+    custom_networks["networks"]["custom"][0]["name"] = net_name
+    custom_networks["networks"]["custom"][0]["ecosystem"] = "ethereum"
+
+    try:
+        with ape.Project.create_temporary_project(config_override=custom_networks) as temp_project:
+            registered = len(networks.custom_networks)
+            _ = ape.Project(temp_project.path, config_override=custom_networks)
+            assert networks.ethereum.get_network(LOCAL_NETWORK_NAME).name == LOCAL_NETWORK_NAME
+            assert networks.ethereum.get_network(net_name).name == net_name
+            assert len(networks.custom_networks) == registered
+    finally:
+        # Don't leave the network registered in `ethereum` for other tests.
+        networks._invalidate_cache()
 
 
 def test_get_ecosystem(networks):

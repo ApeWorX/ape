@@ -36,11 +36,16 @@ try:
 except ImportError:
     Web3RPCError = ValueError  # type: ignore
 
+try:
+    from web3.providers import LegacyWebSocketProvider  # type: ignore
+except ImportError:
+    # web3.py v8 removed it; its `WebSocketProvider` is async-only.
+    LegacyWebSocketProvider = None  # type: ignore
+
 from web3.gas_strategies.rpc import rpc_gas_price_strategy
 from web3.middleware import ExtraDataToPOAMiddleware
 from web3.middleware.validation import MAX_EXTRADATA_LENGTH
 from web3.providers import AutoProvider
-from web3.providers import WebSocketProvider as WebsocketProvider
 from web3.providers.auto import load_provider_from_environment
 from web3.types import FeeHistory, RPCEndpoint, TxParams
 
@@ -974,7 +979,7 @@ class Web3Provider(ProviderAPI, ABC):
             # Honed in on one block where there's a delta in nonce, so must be the right block
             for txn in self.get_transactions_by_block(stop_block):
                 assert isinstance(txn.nonce, int)  # NOTE: just satisfying mypy here
-                if txn.sender == account and txn.nonce >= start_nonce:
+                if txn.sender == account and start_nonce <= txn.nonce <= stop_nonce:
                     yield self.get_receipt(to_hex(txn.txn_hash))
 
             # Nothing else to search for
@@ -1801,6 +1806,14 @@ class EthereumNodeProvider(Web3Provider, ABC):
         return SimulationReport.model_validate(result)
 
 
+def _raise_sync_ws_unsupported():
+    # TODO: Remove once `ProviderAPI` can support async WebSocketProvider in v0.9
+    raise ProviderError(
+        "Connecting over websockets requires `web3<8`, as web3.py v8 removed the "
+        "synchronous websocket provider. Use an HTTP or IPC endpoint instead."
+    )
+
+
 def _create_web3(
     http_uri: str | None = None,
     ipc_path: Path | None = None,
@@ -1819,7 +1832,15 @@ def _create_web3(
 
         providers.append(lambda: HTTPProvider(endpoint_uri=http, request_kwargs=request_kwargs))
     if ws := ws_uri:
-        providers.append(lambda: WebsocketProvider(endpoint_uri=ws))
+        if LegacyWebSocketProvider is None:
+            # No sync websocket provider on web3.py v8: rather than hand the sync
+            # AutoProvider an async one (every call returns a coroutine), fail clearly
+            # if and when the websocket URI is the only endpoint left to try.
+            providers.append(_raise_sync_ws_unsupported)
+        else:
+            # Must be sync: AutoProvider calls is_connected() and make_request()
+            # without awaiting.
+            providers.append(lambda: LegacyWebSocketProvider(endpoint_uri=ws))
 
     provider = AutoProvider(potential_providers=providers)
 

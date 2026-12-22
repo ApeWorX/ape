@@ -343,7 +343,7 @@ class AccountHistory(BaseInterfaceModel):
             yield receipt
             start_nonce = receipt.nonce + 1  # start next loop on the next item
 
-        if start_nonce != stop_nonce:
+        if start_nonce <= stop_nonce:
             # NOTE: there is no more session history, so just return query engine iterator
             yield from iter(self[start_nonce : stop_nonce + 1])
 
