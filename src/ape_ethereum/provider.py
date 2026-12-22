@@ -1491,9 +1491,7 @@ class Web3Provider(ProviderAPI, ABC):
             try:
                 parsed = json.loads(str(err_data or "").replace("'", '"'))
             except Exception:  # noqa: BLE001
-                if isinstance(err_data, str) and "execution reverted" in err_data:
-                    return self._handle_execution_reverted(exception, **kwargs)
-                return VirtualMachineError(base_err=exception, **kwargs)
+                parsed = None
 
             if not isinstance(parsed, dict):
                 if isinstance(err_data, str) and "execution reverted" in err_data:
@@ -1510,14 +1508,28 @@ class Web3Provider(ProviderAPI, ABC):
             return self._handle_execution_reverted(err_msg, **kwargs)
 
         rpc_data = err_data.get("data")
+        err_msg_str = str(err_msg)
+        err_msg_low = err_msg_str.lower()
         has_revert_data = (
             isinstance(rpc_data, str)
             and len(rpc_data) >= 10
             and is_0x_prefixed(rpc_data)
             and is_hex(rpc_data)
         )
+        is_non_revert_vm = any(
+            k in err_msg_low
+            for k in (
+                "out of gas",
+                "intrinsic gas too low",
+                "nonce too low",
+                "insufficient funds",
+                "gas required exceeds",
+            )
+        )
         if (
-            err_data.get("code") == 3 or "execution reverted" in str(err_msg) or has_revert_data
+            err_data.get("code") == 3
+            or "execution reverted" in err_msg_low
+            or (has_revert_data and not is_non_revert_vm)
         ) and (revert_err := get_contract_logic_error(cast("RPCError", err_data))):
             return self._handle_execution_reverted(revert_err, **kwargs)
 

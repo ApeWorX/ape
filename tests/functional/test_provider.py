@@ -514,22 +514,59 @@ def test_estimate_gas_cost_decodes_custom_error(
 
 def test_get_virtual_machine_error_preserves_non_revert_errors_with_data(ethereum):
     provider = EthereumNodeProvider(network=ethereum.local)
-
-    out_of_gas = provider.get_virtual_machine_error(
-        Web3RPCError(
-            {"code": -32_000, "message": "out of gas", "data": "0x"}  # type: ignore[arg-type]
-        )
+    unsigned_txn = StaticFeeTransaction(
+        nonce=5,
+        receiver="0x0000000000000000000000000000000000000001",
+        gas_limit=21_000,
+        gas_price=1,
     )
-    assert isinstance(out_of_gas, OutOfGasError)
-    assert not isinstance(out_of_gas, ContractLogicError)
 
-    insufficient = provider.get_virtual_machine_error(
-        Web3RPCError(
-            {"code": -32_000, "message": "insufficient funds", "data": "0x"}  # type: ignore[arg-type]
+    for data in ("0x", "0x12345678"):
+        out_of_gas = provider.get_virtual_machine_error(
+            Web3RPCError(
+                {"code": -32_000, "message": "out of gas", "data": data}  # type: ignore[arg-type]
+            )
         )
-    )
-    assert isinstance(insufficient, VirtualMachineError)
-    assert not isinstance(insufficient, ContractLogicError)
+        assert isinstance(out_of_gas, OutOfGasError)
+        assert not isinstance(out_of_gas, ContractLogicError)
+
+        intrinsic_gas = provider.get_virtual_machine_error(
+            Web3RPCError(
+                {
+                    "code": -32_000,
+                    "message": "intrinsic gas too low",
+                    "data": data,
+                }  # type: ignore[arg-type]
+            )
+        )
+        assert isinstance(intrinsic_gas, OutOfGasError)
+        assert not isinstance(intrinsic_gas, ContractLogicError)
+
+        nonce_low = provider.get_virtual_machine_error(
+            Web3RPCError(
+                {
+                    "code": -32_000,
+                    "message": "nonce too low",
+                    "data": data,
+                }  # type: ignore[arg-type]
+            ),
+            txn=unsigned_txn,
+        )
+        assert isinstance(nonce_low, VirtualMachineError)
+        assert not isinstance(nonce_low, ContractLogicError)
+        assert "Nonce '5' is too low" in str(nonce_low)
+
+        insufficient = provider.get_virtual_machine_error(
+            Web3RPCError(
+                {
+                    "code": -32_000,
+                    "message": "insufficient funds",
+                    "data": data,
+                }  # type: ignore[arg-type]
+            )
+        )
+        assert isinstance(insufficient, VirtualMachineError)
+        assert not isinstance(insufficient, ContractLogicError)
 
 
 def test_get_virtual_machine_error_revert_edge_cases(ethereum):
