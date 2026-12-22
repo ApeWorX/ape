@@ -7,7 +7,7 @@ from hexbytes import HexBytes
 from pydantic import BaseModel, Field, ValidationError
 
 from ape.types.address import AddressType
-from ape.types.basic import HexInt
+from ape.types.basic import HexInt, _LazySequence
 from ape.types.events import ContractLog, LogFilter
 from ape.types.private_mempool import SimulationReport
 from ape.types.units import CurrencyValueComparable
@@ -134,6 +134,13 @@ def test_log_filter_model_validate_coerces_nones():
     assert log_filter.selectors == {}
 
 
+def test_log_filter_model_dump_preserves_stop_block_zero():
+    log_filter = LogFilter(start_block=5, stop_block=0)
+    params = log_filter.model_dump()
+    assert params["fromBlock"] == "0x5"
+    assert params["toBlock"] == "0x0"
+
+
 def test_address_type(owner):
     class MyModel(BaseModel):
         addr: AddressType
@@ -178,6 +185,19 @@ class TestHexInt:
         expected = ".*Input should be a valid integer.*"
         with pytest.raises(ValidationError, match=expected):
             _ = MyModel(an_int=None)
+
+
+class TestLazySequence:
+    def test_getitem(self):
+        seq = _LazySequence(x for x in ("foo", "bar", "baz"))
+        assert seq[0] == "foo"
+        assert seq[2] == "baz"
+        assert seq[1] == "bar"
+
+    def test_getitem_out_of_range(self):
+        seq = _LazySequence(x for x in ("foo", "bar"))
+        with pytest.raises(IndexError):
+            _ = seq[2]
 
 
 class TestCurrencyValueComparable:
@@ -233,6 +253,15 @@ class TestCurrencyValueComparable:
         for actual in (model.val, model.val_optional, model.val_in_dict["value"]):
             for ex in (value, expected):
                 assert actual == ex
+
+    def test_not_equal(self):
+        value = CurrencyValueComparable(10**18)
+        assert (value != "1 ether") is False
+        assert value != "2 ether"
+        assert (value != 10**18) is False
+        # Neither int nor str, so `__eq__` returns `NotImplemented` and the float decides.
+        assert value != 2.5
+        assert (value != 1e18) is False
 
     def test_hashable(self):
         mapping: dict[int, str] = {0: "0", 1: "1"}

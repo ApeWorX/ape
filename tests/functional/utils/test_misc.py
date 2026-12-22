@@ -109,6 +109,22 @@ def test_is_not_evm_precompile(zero_address, owner):
     assert not is_evm_precompile("MyContract")
 
 
+@pytest.mark.parametrize("address", (f"0x{'0' * 39}a", f"0x{'0' * 38}11", "0x0A"))
+def test_is_evm_precompile_hex_digits(address):
+    assert is_evm_precompile(address)
+
+
+@pytest.mark.parametrize("address", (f"0x1{'0' * 39}", f"0x{'0' * 38}12", f"0x{'0' * 37}111"))
+def test_is_not_evm_precompile_low_digit_sum(address):
+    # The digits add up to less than 10 but the address is not a precompile.
+    assert not is_evm_precompile(address)
+
+
+def test_is_not_evm_precompile_method_name():
+    # A method name made of hex letters is not an address.
+    assert not is_evm_precompile("a")
+
+
 @pytest.mark.parametrize("addr", (ZERO_ADDRESS, "0x", "0x0"))
 def test_is_zero_address(addr):
     assert is_zero_hex(addr)
