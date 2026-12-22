@@ -2,10 +2,12 @@ import re
 from pathlib import Path
 
 import pytest
+from ethpm_types.abi import ABIType, ErrorABI
 
 from ape.api.transactions import ReceiptAPI
 from ape.exceptions import (
     Abort,
+    AmbiguousCustomError,
     ContractLogicError,
     ContractNotDeployedError,
     ContractNotFoundError,
@@ -225,6 +227,28 @@ class TestContractLogicError:
         actual = error.message
         expected = "CUSTOM_ERROR"
         assert actual == expected
+
+
+class TestAmbiguousCustomError:
+    def test_candidates_sorted_by_signature_with_repr_values(self):
+        burn = ErrorABI(type="error", name="burn", inputs=[ABIType(name="memo", type="string")])
+        collate = ErrorABI(
+            type="error",
+            name="collate_propagate_storage",
+            inputs=[ABIType(name="data", type="bytes16")],
+        )
+        zap = ErrorABI(type="error", name="zap", inputs=[ABIType(name="amount", type="uint256")])
+        candidates = [(zap, None), (collate, {"data": b"\xab"}), (burn, {"memo": "5"})]
+        expected = "burn(memo='5'), collate_propagate_storage(data=b'\\xab'), zap(uint256 amount)"
+
+        for ordering in (candidates, candidates[::-1]):
+            error = AmbiguousCustomError("0x42966c68", ordering)
+            assert str(error) == (
+                f"Custom error 0x42966c68 matches several known errors: {expected}"
+            )
+            assert repr(error) == f"AmbiguousCustomError({expected})"
+            # Formatting does not reorder the given candidates.
+            assert error.candidates == ordering
 
 
 class TestContractNotDeployedError:
