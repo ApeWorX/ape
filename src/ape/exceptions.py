@@ -985,8 +985,8 @@ class AmbiguousCustomError(ContractLogicError):
         return ", ".join(
             abi.signature
             if inputs is None
-            else f"{abi.name}({', '.join(f'{k}={v}' for k, v in inputs.items())})"
-            for abi, inputs in self.candidates
+            else f"{abi.name}({', '.join(f'{k}={v!r}' for k, v in inputs.items())})"
+            for abi, inputs in sorted(self.candidates, key=lambda c: c[0].signature)
         )
 
     def __repr__(self) -> str:
