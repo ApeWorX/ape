@@ -670,7 +670,7 @@ class ContractEvent(BaseInterfaceModel):
 
         # Check that event_args.keys() is a subset of the expected input names
         keys_given = set(event_args.keys())
-        keys_expected = {ipt.name for ipt in self.abi.inputs}
+        keys_expected = {ipt.name for ipt in self.abi.inputs if ipt.name}
         if unknown_input_names := keys_given - keys_expected:
             message = "Unknown keys: "
             sections = []
