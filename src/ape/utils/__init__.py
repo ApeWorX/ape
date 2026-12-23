@@ -87,6 +87,7 @@ def __getattr__(name: str):
     elif name in (
         "USER_AGENT",
         "RPCHeaders",
+        "RetrySettings",
         "allow_disconnected",
         "request_with_retry",
         "stream_response",
@@ -150,6 +151,7 @@ __all__ = [
     "LogInputABICollection",
     "ManagerAccessMixin",
     "RPCHeaders",
+    "RetrySettings",
     "Struct",
     "StructParser",
     "TraceStyles",

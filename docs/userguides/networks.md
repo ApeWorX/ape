@@ -432,6 +432,36 @@ node:
 When using `User-Agent`, it will not override Ape's default `User-Agent` nor will each layer override each-other's.
 Instead, they are carefully appended to each other, allowing you to have a very customizable `User-Agent`.
 
+## Rate Limits and Retries
+
+RPC services often reject requests when you go over your plan's rate limit (HTTP `429 Too Many Requests`) or when they are briefly overloaded (HTTP `503 Service Unavailable`).
+Ape automatically retries those requests with exponential backoff and jitter, and waits at least as long as the `Retry-After` response header asks (up to `max_retry_delay`).
+This covers requests made through `provider.make_request()`, as well as direct `provider.web3.eth.*` calls (including sending transactions) and batch requests made over HTTP.
+Once the retries run out, Ape raises `RateLimitRetryError`.
+
+If a retried `eth_sendRawTransaction` fails with an "already known" error (the node already has the transaction from an earlier attempt), Ape treats it as a success and returns the transaction hash. The same error on the first attempt is still raised.
+
+Configure retrying using the `retry` key of your provider's config, such as the `node` provider (all delays are in milliseconds):
+
+```yaml
+node:
+  retry:
+    max_retries: 10        # Retries after the first attempt. Use 0 to disable retrying.
+    min_retry_delay: 1000  # The first retry waits this long...
+    retry_backoff_factor: 2  # ...and each one after that waits this many times longer...
+    max_retry_delay: 30000  # ...up to this limit (this also caps `Retry-After`).
+    retry_jitter: 250      # Up to this much random time is added to each wait.
+    retry_status_codes: [429, 503]
+    respect_retry_after: true
+```
+
+```{note}
+Provider plugins, such as `ape-infura`, may ship defaults that suit their service.
+Any setting you configure still takes precedence.
+```
+
+Plugin developers: see [Providers](developing_plugins.md#providers) in the plugin developers guide for how to supply retry defaults from a provider plugin.
+
 ## Local Network
 
 The default network in Ape is the local network (keyword `"local"`).
