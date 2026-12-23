@@ -190,10 +190,27 @@ class ScriptCommand(click.MultiCommand):
         from ape.utils.basemodel import ManagerAccessMixin as access
 
         script_runners: dict[str, ScriptRunnerAPI] = {}
-        for _, (extensions, runner_class) in access.plugin_manager.register_script_runner:
-            runner = runner_class()
+        for plugin_name, (
+            extensions,
+            runner_class,
+        ) in access.plugin_manager.register_script_runner:
+            try:
+                runner = runner_class()
+            except Exception as err:  # noqa: BLE001
+                logger.error_from_exception(
+                    err, f"Failed to load the script runner from plugin '{plugin_name}'"
+                )
+                continue
+
             for extension in extensions:
-                script_runners.setdefault(extension, runner)
+                if extension in script_runners:
+                    logger.warning(
+                        f"Ignoring '{extension}' scripts from plugin '{plugin_name}': "
+                        "another plugin already runs them."
+                    )
+                    continue
+
+                script_runners[extension] = runner
 
         return script_runners
 
@@ -222,7 +239,8 @@ class ScriptCommand(click.MultiCommand):
     def _get_cli_commands(self, base_path: Path, runs_python: bool = True) -> dict:
         commands: dict[str, click.Command] = {}
 
-        for filepath in base_path.iterdir():
+        # Python scripts come last, to win over a foreign script of the same name.
+        for filepath in sorted(base_path.iterdir(), key=lambda path: (path.suffix == ".py", path)):
             if filepath.stem.startswith("_"):
                 continue  # Ignore any "private" files
 
@@ -231,6 +249,9 @@ class ScriptCommand(click.MultiCommand):
                     name=filepath.stem, short_help=f"Run a script from '{filepath.stem}'"
                 )
                 subcommands = self._get_cli_commands(filepath, runs_python)
+                if not subcommands and not runs_python:
+                    continue
+
                 for subcommand in subcommands.values():
                     group.add_command(subcommand)
 
@@ -252,15 +273,21 @@ class ScriptCommand(click.MultiCommand):
             return None
 
         name, runner = script_runner
-        cmd = runner.get_command(filepath, name)
+        try:
+            cmd = runner.get_command(filepath, name)
+        except Exception as err:  # noqa: BLE001
+            logger.error_from_exception(err, f"Exception while parsing script: {filepath.name}")
+            return None  # Prevents stalling scripts
+
         return (name, cmd) if cmd else None
 
     def _find_script_runner(self, filepath: Path) -> tuple[str, "ScriptRunnerAPI"] | None:
-        for extension, runner in self.script_runners.items():
-            if filepath.name.endswith(extension):
-                return filepath.name.removesuffix(extension), runner
+        extensions = [ext for ext in self.script_runners if filepath.name.endswith(ext)]
+        if not extensions:
+            return None
 
-        return None
+        extension = max(extensions, key=len)
+        return filepath.name.removesuffix(extension), self.script_runners[extension]
 
     def list_commands(self, ctx):
         return sorted(self.commands)
