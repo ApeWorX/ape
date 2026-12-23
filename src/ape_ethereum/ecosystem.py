@@ -7,11 +7,17 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 import rlp  # type: ignore
 from cchecksum import to_checksum_address
 from eth_abi import decode, encode
-from eth_abi.exceptions import InsufficientDataBytes, NonEmptyPaddingBytes
+from eth_abi.exceptions import DecodingError as EthABIDecodingError
+from eth_abi.exceptions import (
+    EncodingError,
+    InsufficientDataBytes,
+    NonEmptyPaddingBytes,
+)
 from eth_pydantic_types import HexBytes
 from eth_typing import Hash32, HexStr
 from eth_utils import (
     add_0x_prefix,
+    decode_hex,
     encode_hex,
     humanize_hash,
     is_0x_prefixed,
@@ -1044,27 +1050,54 @@ class Ethereum(EcosystemAPI):
         if not logs:
             return
 
-        abi_inputs = {
-            encode_hex(keccak(text=abi.selector)): LogInputABICollection(abi) for abi in events
-        }
+        # Anonymous events have no signature topic, so they cannot be keyed by
+        # keccak(selector). Signed events keep the existing topic0 map.
+        abi_inputs: dict[str, LogInputABICollection] = {}
+        anonymous_abis: list[LogInputABICollection] = []
+        for event_abi in events:
+            collection = LogInputABICollection(event_abi)
+            if event_abi.anonymous:
+                anonymous_abis.append(collection)
+            else:
+                abi_inputs[encode_hex(keccak(text=event_abi.selector))] = collection
 
-        def get_abi(_topic: HexStr) -> LogInputABICollection | None:
-            return abi_inputs.get(_topic, None)
+        def match_anonymous(raw_topics: Sequence, data: Any) -> LogInputABICollection | None:
+            # topics[0] is the first indexed arg; first ABI whose indexed count
+            # matches and whose data re-encodes exactly wins.
+            if not anonymous_abis:
+                return None
+
+            raw_data = decode_hex(data) if isinstance(data, str) else data
+            for candidate in anonymous_abis:
+                if len(raw_topics) != len(candidate.topic_abi_types):
+                    continue
+
+                data_types = [item.canonical_type for item in candidate.data_abi_types]
+                try:
+                    values = decode(data_types, raw_data)
+                    encoded = encode(data_types, values)
+                except (EthABIDecodingError, EncodingError):
+                    continue
+
+                if encoded != raw_data:
+                    continue
+
+                return candidate
+
+            return None
 
         for log in logs:
-            if log.get("anonymous"):
-                raise NotImplementedError(
-                    "decoding anonymous logs is not supported with this method"
-                )
-            topics = log["topics"]
+            topics = log["topics"] or []
             # web3.py converts topics to HexBytes, data is always a HexStr
-            if isinstance(log["topics"][0], bytes):
-                topics = [encode_hex(t) for t in log["topics"]]
+            if topics and isinstance(topics[0], bytes):
+                topics = [encode_hex(t) for t in topics]
 
-            elif not topics:
-                continue
-
-            if not (abi := get_abi(topics[0])):
+            abi = abi_inputs.get(topics[0]) if topics else None
+            if abi is None:
+                # A signed log whose ABI was not supplied can look anonymous if
+                # the shapes match. That is inherent; web3 does the same.
+                abi = match_anonymous(topics, log["data"])
+            if abi is None:
                 continue
 
             event_arguments = abi.decode(topics, log["data"], use_hex_on_fail=True)
