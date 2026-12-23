@@ -305,6 +305,7 @@ data-aria-dark="Switch to auto color mode">
 <li><a class="reference internal" href="#ape_ethereum.transactions.SharedBlobReceipt"><code class="docutils literal notranslate"><span class="pre">SharedBlobReceipt</span></code></a><ul>
 <li><a class="reference internal" href="#ape_ethereum.transactions.SharedBlobReceipt.blob_gas_price"><code class="docutils literal notranslate"><span class="pre">SharedBlobReceipt.blob_gas_price</span></code></a></li>
 <li><a class="reference internal" href="#ape_ethereum.transactions.SharedBlobReceipt.blob_gas_used"><code class="docutils literal notranslate"><span class="pre">SharedBlobReceipt.blob_gas_used</span></code></a></li>
+<li><a class="reference internal" href="#ape_ethereum.transactions.SharedBlobReceipt.total_fees_paid"><code class="docutils literal notranslate"><span class="pre">SharedBlobReceipt.total_fees_paid</span></code></a></li>
 </ul>
 </li>
 <li><a class="reference internal" href="#ape_ethereum.transactions.SharedBlobTransaction"><code class="docutils literal notranslate"><span class="pre">SharedBlobTransaction</span></code></a><ul>
@@ -1882,6 +1883,12 @@ blob transaction.</p>
 <dt class="sig sig-object py" id="ape_ethereum.transactions.SharedBlobReceipt.blob_gas_used">
 <span class="sig-name descname"><span class="pre">blob_gas_used</span></span><em class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">Annotated</span><span class="p"><span class="pre">[</span></span><span class="pre">int</span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="pre">BeforeValidator</span><span class="p"><span class="pre">(</span></span><span class="n"><span class="pre">func</span></span><span class="o"><span class="pre">=</span></span><span class="pre">_hex_int_validator</span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="n"><span class="pre">json_schema_input_type</span></span><span class="o"><span class="pre">=</span></span><span class="pre">PydanticUndefined</span><span class="p"><span class="pre">)</span></span><span class="p"><span class="pre">]</span></span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">None</span></em><a class="headerlink" href="#ape_ethereum.transactions.SharedBlobReceipt.blob_gas_used" title="Link to this definition">#</a></dt>
 <dd><p>The total amount of blob gas consumed by the transactions within the block.</p>
+</dd></dl>
+
+<dl class="py property">
+<dt class="sig sig-object py" id="ape_ethereum.transactions.SharedBlobReceipt.total_fees_paid">
+<em class="property"><span class="pre">property</span><span class="w"> </span></em><span class="sig-name descname"><span class="pre">total_fees_paid</span></span><em class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">int</span></em><a class="headerlink" href="#ape_ethereum.transactions.SharedBlobReceipt.total_fees_paid" title="Link to this definition">#</a></dt>
+<dd><p>The execution gas fee plus the blob gas fee.</p>
 </dd></dl>
 
 </dd></dl>
