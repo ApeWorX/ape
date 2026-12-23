@@ -137,7 +137,7 @@ Options:
 
 Commands:
   accounts  Manage local accounts
-  cache     Query from caching database
+  cache     Manage the on-disk query cache
   compile   Compile select contract source files
   console   Load the console
   init      Initialize an ape project

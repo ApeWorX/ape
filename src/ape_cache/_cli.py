@@ -1,10 +1,8 @@
-from importlib import import_module
 from typing import TYPE_CHECKING
 
 import click
 
 from ape.cli import ape_cli_context
-from ape.cli.commands import ConnectedProviderCommand
 from ape.cli.options import network_option
 from ape.logging import logger
 
@@ -18,66 +16,46 @@ def get_engine() -> "CacheQueryProvider":
     return ManagerAccessMixin.query_manager.engines["cache"]
 
 
-@click.group(short_help="Query from caching database")
+@click.group(short_help="Manage the on-disk query cache")
 def cli():
     """
-    Manage query caching database (beta).
+    Manage the on-disk query cache.
+
+    The cache stores finalized blocks and account transactions for public
+    networks. Local networks and forks are not cached.
     """
 
 
-@cli.command(short_help="Initialize a new cache database")
+@cli.command(short_help="Initialize the query cache for a network")
 @ape_cli_context()
 @network_option(required=True)
 def init(cli_ctx, ecosystem, network):
     """
-    Initializes an SQLite database and creates a file to store data
-    from the provider.
+    Create the file cache directory for a network and delete a legacy database.
 
-    Note that ape cannot store local data in this database. You have to
-    give an ecosystem name and a network name to initialize the database.
+    Ape does not cache local networks or forks. Pass a public network.
+    ``cache.db`` is removed without reading it.
     """
 
-    get_engine().init_database(ecosystem.name, network.name)
-    logger.success(f"Caching database initialized for {ecosystem.name}:{network.name}.")
+    engine = get_engine()
+    folder = engine.cache_folder(ecosystem.name, network.name)
+    for name in ("blocks", "transactions", "accounts"):
+        (folder / name).mkdir(parents=True, exist_ok=True)
+    if engine.purge_legacy_database(ecosystem.name, network.name):
+        logger.info(f"Removed the legacy query cache for {ecosystem.name}:{network.name}.")
+    logger.success(f"Query cache ready for {ecosystem.name}:{network.name}.")
 
 
-@cli.command(
-    cls=ConnectedProviderCommand,
-    short_help="Call and print SQL statement to the cache database",
-)
-@click.argument("query_str")
-def query(query_str):
-    """
-    Allows for a query of the database from an SQL statement.
-
-    Note that without an SQL statement, this method will not return
-    any data from the caching database.
-
-    Also note that an ecosystem name and a network name are required
-    to make the correct connection to the database.
-    """
-
-    with get_engine().database_connection as conn:
-        results = conn.execute(query_str).fetchall()
-        if results:
-            pd = import_module("pandas")
-            click.echo(pd.DataFrame(results))
-
-
-@cli.command(short_help="Purges entire database")
+@cli.command(short_help="Purge the on-disk query cache for a network")
 @ape_cli_context()
 @network_option(required=True)
 def purge(cli_ctx, ecosystem, network):
     """
-    Purges data from the selected database instance.
+    Delete cached blocks, transactions, and account nonce links for a network.
 
-    Note that this is a destructive purge, and will remove the database file from disk.
-    If you want to store data in the caching system, you will have to
-    re-initiate the database following a purge.
-
-    Note that an ecosystem name and network name are required to
-    purge the database of choice.
+    This removes those directories and any legacy database. Other files in the
+    network data folder are left in place.
     """
 
-    get_engine().purge_database(ecosystem.name, network.name)
-    logger.success(f"Caching database purged for {ecosystem.name}:{network.name}.")
+    get_engine().prune_database(ecosystem.name, network.name)
+    logger.success(f"Query cache purged for {ecosystem.name}:{network.name}.")

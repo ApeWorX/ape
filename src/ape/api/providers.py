@@ -21,9 +21,6 @@ from eth_utils import to_hex
 from ethpm_types import MethodABI
 from pydantic import Field, computed_field, field_serializer, model_validator
 
-from ape.api.networks import NetworkAPI, ProviderContextManager
-from ape.api.query import BlockTransactionQuery
-from ape.api.transactions import ReceiptAPI, TransactionAPI
 from ape.exceptions import (
     APINotImplementedError,
     ContractLogicError,
@@ -47,6 +44,9 @@ from ape.utils.misc import (
 from ape.utils.process import JoinableQueue, spawn
 from ape.utils.rpc import RPCHeaders
 
+from .networks import NetworkAPI, ProviderContextManager
+from .transactions import ReceiptAPI, TransactionAPI
+
 if TYPE_CHECKING:
     from ethpm_types.abi import EventABI
 
@@ -56,6 +56,40 @@ if TYPE_CHECKING:
     from ape.types.address import AddressType
     from ape.types.events import ContractLog, LogFilter
     from ape.types.vm import BlockID, ContractCode, SnapshotID
+
+_MISSING = object()
+
+
+def _transaction_hash(item: Any) -> HexBytes | None:
+    """The hash of one block-body transaction, ignoring the rest of a full transaction."""
+    if isinstance(item, dict):
+        raw = item.get("hash", item.get("txn_hash"))
+    elif isinstance(item, (bytes, str)):
+        raw = item
+    else:
+        raw = getattr(item, "txn_hash", None)
+        if raw is None:
+            raw = getattr(item, "hash", None)
+
+    if not isinstance(raw, (bytes, str)):
+        return None
+
+    try:
+        return HexBytes(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _transaction_hashes(transactions: list) -> list[HexBytes] | None:
+    hashes: list[HexBytes] = []
+    for item in transactions:
+        digest = _transaction_hash(item)
+        if digest is None:
+            return None
+
+        hashes.append(digest)
+
+    return hashes
 
 
 class BlockAPI(BaseInterfaceModel):
@@ -69,6 +103,14 @@ class BlockAPI(BaseInterfaceModel):
     num_transactions: HexInt = 0
     """
     The number of transactions in the block.
+    """
+
+    transaction_hashes: list[HexBytes] | None = None
+    """
+    Hashes of the transactions in the block.
+
+    ``None`` when the block body did not include them, such as a ``newHeads`` header.
+    An empty list is a block that included no transactions.
     """
 
     hash: Any | None = None  # NOTE: pending block does not have a hash
@@ -118,6 +160,43 @@ class BlockAPI(BaseInterfaceModel):
         data["parentHash"] = parent_hash
         return data
 
+    @model_validator(mode="before")
+    @classmethod
+    def keep_transaction_hashes(cls, data: Any) -> Any:
+        """
+        Remember transaction hashes from the block body.
+
+        ``eth_getBlock*`` returns hashes unless the request asked for full transactions.
+        A full transaction contributes its hash only. The bodies are not stored on the block.
+        """
+        if isinstance(data, BlockAPI) or not hasattr(data, "get"):
+            return data
+
+        existing = data.get("transaction_hashes", data.get("transactionHashes", _MISSING))
+        if isinstance(existing, list):
+            return data
+
+        if "transactions" in data:
+            transactions = data.get("transactions")
+        elif "transaction_ids" in data:
+            transactions = data.get("transaction_ids")
+        else:
+            return data
+
+        if not isinstance(transactions, list):
+            return data
+
+        hashes = _transaction_hashes(transactions)
+        if hashes is None:
+            return data
+
+        if not isinstance(data, dict):
+            data = dict(data)
+
+        data["transaction_hashes"] = hashes
+        data["num_transactions"] = len(hashes)
+        return data
+
     @model_validator(mode="wrap")
     @classmethod
     def validate_size(cls, values, handler):
@@ -152,14 +231,39 @@ class BlockAPI(BaseInterfaceModel):
     def transactions(self) -> list[TransactionAPI]:
         """
         All transactions in a block.
+
+        Hashes from the block body are kept on ``transaction_hashes``.
+        This loads the full transaction objects.
         """
+        from ape.api.query import BlockTransactionQuery
+
         if self.hash is None:
-            # Unable to query transactions.
+            # Unsealed blocks have no hash yet.
+            return []
+
+        num_transactions = self.num_transactions
+        if "num_transactions" not in self.model_fields_set:
+            # A header-only block (such as from ``newHeads``) omits the count, and
+            # the field then defaults to zero. Fetch the block to learn the real count.
+            block = self.provider.get_block(self.hash)
+            if "num_transactions" not in block.model_fields_set:
+                # Some providers (such as Titanoboa) never report the count. Without
+                # it the query has no window, so ask the provider for the body directly.
+                return list(self.provider.get_transactions_by_block(self.hash))
+
+            num_transactions = block.num_transactions
+
+        if num_transactions == 0:
+            # An empty block has nothing to fetch.
             return []
 
         try:
-            query = BlockTransactionQuery(columns=["*"], block_id=self.hash)
-            return cast(list[TransactionAPI], list(self.query_manager.query(query)))
+            query = BlockTransactionQuery(
+                columns=["*"],
+                num_transactions=num_transactions,
+                block_id=self.hash,
+            )
+            return cast(list[TransactionAPI], list(self.query_manager.query(query).as_model_iter()))
         except QueryEngineError as err:
             # NOTE: Re-raising a better error here because was confusing
             #  when doing anything with fields, and this would fail.

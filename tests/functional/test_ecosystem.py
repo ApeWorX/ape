@@ -501,6 +501,24 @@ def test_decode_block_when_hash_is_none(ethereum):
     assert actual.gas_limit == 0
 
 
+def test_decode_block_keeps_transaction_hashes(ethereum):
+    first = "0x" + "11" * 32
+    second = "0x" + "22" * 32
+    block = ethereum.decode_block(
+        {
+            "gasLimit": 1,
+            "gasUsed": 0,
+            "hash": "0x" + "33" * 32,
+            "number": 5,
+            "parentHash": "0x" + "00" * 32,
+            "timestamp": 1,
+            "transactions": [first, {"hash": second, "from": "0x" + "44" * 20, "value": 9}],
+        }
+    )
+    assert block.num_transactions == 2
+    assert block.transaction_hashes == [HexBytes(first), HexBytes(second)]
+
+
 def test_decode_block_with_hex_values(ethereum):
     """
     When using WS providers directly, the values are all hex strings (more raw).
