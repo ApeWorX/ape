@@ -191,6 +191,19 @@ def _account_from_key(alias: str, passphrase: str, key: str) -> "KeyfileAccount"
     return account_module.import_account_from_private_key(alias, passphrase, key)
 
 
+@cli.command(short_help="Sign a text message")
+@ape_cli_context()
+@click.argument("message")
+@account_option()
+def sign(cli_ctx, message, account):
+    """Sign MESSAGE as plain text and print the signature in hexadecimal."""
+    signature = account.sign_message(message)
+    if signature is None:
+        cli_ctx.abort("The message was not signed.")
+
+    click.echo(to_hex(bytes(signature)))
+
+
 @cli.command(short_help="Export an account private key")
 @ape_cli_context()
 @existing_alias_argument(account_type=_load_account_type)
