@@ -3,7 +3,7 @@ import re
 import pytest
 from ethpm_types import MethodABI
 from ethpm_types.abi import ABIType
-from evm_trace import CallTreeNode
+from evm_trace import CallTreeNode, CallType
 from hexbytes import HexBytes
 
 from ape.utils import run_in_tempdir
@@ -329,6 +329,105 @@ def test_parity_root_gas_cost_keeps_trace_gas_when_receipt_missing(
         assert trace.get_calltree().gas_cost == parity_root_gas
     finally:
         geth_provider._web3 = original_web3
+
+
+_RECEIPT_GAS_APPROACHES = (TraceApproach.PARITY, TraceApproach.GETH_CALL_TRACER)
+
+
+def _forced_trace(txn_hash, approach):
+    return TransactionTrace(transaction_hash=txn_hash, call_trace_approach=approach)
+
+
+@geth_process_test
+@pytest.mark.parametrize("approach", _RECEIPT_GAS_APPROACHES)
+def test_live_trace_call_gas_matches_receipt(approach, geth_provider, geth_account, geth_contract):
+    receipt = geth_contract.setNumber(924, sender=geth_account)
+    trace = _forced_trace(receipt.txn_hash, approach)
+    contract_name = geth_contract.contract_type.name
+
+    assert trace.call_trace_approach is approach
+    assert trace.get_calltree().gas_cost == receipt.gas_used
+    assert trace.get_gas_report() == {contract_name: {"setNumber(uint256)": [receipt.gas_used]}}
+
+
+@geth_process_test
+@pytest.mark.parametrize("approach", _RECEIPT_GAS_APPROACHES)
+def test_live_trace_deploy_gas_matches_receipt(approach, geth_provider, geth_contract):
+    receipt = geth_contract.creation_metadata.receipt
+    trace = _forced_trace(receipt.txn_hash, approach)
+    contract_name = geth_contract.contract_type.name
+
+    assert trace.call_trace_approach is approach
+    assert trace.get_calltree().gas_cost == receipt.gas_used
+    assert trace.get_gas_report() == {contract_name: {"__new__": [receipt.gas_used]}}
+
+
+@geth_process_test
+@pytest.mark.parametrize("approach", _RECEIPT_GAS_APPROACHES)
+def test_live_trace_nested_calls(approach, geth_provider, owner, contract_with_call_depth_geth):
+    receipt = contract_with_call_depth_geth.methodWithoutArguments(sender=owner)
+    trace = _forced_trace(receipt.txn_hash, approach)
+    calltree = trace.get_calltree()
+
+    assert trace.call_trace_approach is approach
+    assert calltree.gas_cost == receipt.gas_used
+    assert calltree.calls
+    assert calltree.calls[0].gas_cost is not None
+
+
+@geth_process_test
+@pytest.mark.parametrize("approach", _RECEIPT_GAS_APPROACHES)
+def test_live_trace_reverted_gas_matches_receipt(approach, geth_provider, geth_contract, accounts):
+    receipt = geth_contract.setNumber(100199, sender=accounts[0], raise_on_revert=False)
+    trace = _forced_trace(receipt.txn_hash, approach)
+    calltree = trace.get_calltree()
+
+    assert receipt.failed
+    assert trace.call_trace_approach is approach
+    assert calltree.failed
+    assert calltree.gas_cost == receipt.gas_used
+
+
+@geth_process_test
+def test_live_struct_log_parse_call(geth_provider, geth_account, geth_contract):
+    receipt = geth_contract.setNumber(924, sender=geth_account)
+    trace = _forced_trace(receipt.txn_hash, TraceApproach.GETH_STRUCT_LOG_PARSE)
+    calltree = trace.get_calltree()
+
+    assert trace.call_trace_approach is TraceApproach.GETH_STRUCT_LOG_PARSE
+    assert not calltree.failed
+    assert calltree.call_type == CallType.CALL
+
+
+@geth_process_test
+def test_live_struct_log_parse_deploy(geth_provider, geth_contract):
+    receipt = geth_contract.creation_metadata.receipt
+    trace = _forced_trace(receipt.txn_hash, TraceApproach.GETH_STRUCT_LOG_PARSE)
+    calltree = trace.get_calltree()
+
+    assert trace.call_trace_approach is TraceApproach.GETH_STRUCT_LOG_PARSE
+    assert calltree.call_type == CallType.CREATE
+
+
+@geth_process_test
+def test_live_struct_log_parse_nested_calls(geth_provider, owner, contract_with_call_depth_geth):
+    receipt = contract_with_call_depth_geth.methodWithoutArguments(sender=owner)
+    trace = _forced_trace(receipt.txn_hash, TraceApproach.GETH_STRUCT_LOG_PARSE)
+    calltree = trace.get_calltree()
+
+    assert trace.call_trace_approach is TraceApproach.GETH_STRUCT_LOG_PARSE
+    assert calltree.calls
+
+
+@geth_process_test
+def test_live_struct_log_parse_reverted(geth_provider, geth_contract, accounts):
+    receipt = geth_contract.setNumber(100199, sender=accounts[0], raise_on_revert=False)
+    trace = _forced_trace(receipt.txn_hash, TraceApproach.GETH_STRUCT_LOG_PARSE)
+    calltree = trace.get_calltree()
+
+    assert receipt.failed
+    assert trace.call_trace_approach is TraceApproach.GETH_STRUCT_LOG_PARSE
+    assert calltree.failed
 
 
 @geth_process_test
