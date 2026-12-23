@@ -103,6 +103,16 @@ def test_index_access(contract_instance, owner, assert_log_values):
     assert event_type[-1] == contract_instance.NumberChange(newNum=3, prevNum=2)
 
 
+def test_mock_log_unknown_argument_suggests_close_match(contract_instance):
+    with pytest.raises(ValueError, match=r"Unknown keys:.*newNun.*did you mean: 'newNum'"):
+        contract_instance.NumberChange(newNun=1)
+
+
+def test_mock_log_unknown_argument_without_close_match(contract_instance):
+    with pytest.raises(ValueError, match=r"Unknown keys:.*notAField"):
+        contract_instance.NumberChange(notAField=1)
+
+
 def test_splicing(contract_instance, owner, assert_log_values):
     event_type = contract_instance.NumberChange
 
