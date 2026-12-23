@@ -268,8 +268,17 @@ with accounts.use_sender(a):  # a is a `AccountAPI` object
 
 ## Signing Messages
 
-You can sign messages with your accounts in Ape.
-To do this, use the [sign_message](../methoddocs/api.html#ape.api.accounts.AccountAPI.sign_message) API.
+To sign a plain text message with the [sign command](../commands/accounts.html#accounts-sign), specify the account alias with `--account`.
+
+```bash
+ape accounts sign "hello ape" --account my_account
+```
+
+Omit `--account` to use the account picker.
+The command treats `0x1234` as text and leaves signing and confirmation to your account plugin.
+For Ethereum accounts, the command prints a `0x`-prefixed signature in `r`, `s`, `v` order on success.
+
+In Python, use the [sign_message](../methoddocs/api.html#ape.api.accounts.AccountAPI.sign_message) API.
 
 ```python
 from ape import accounts
