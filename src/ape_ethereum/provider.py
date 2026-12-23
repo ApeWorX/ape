@@ -1542,8 +1542,9 @@ class Web3Provider(ProviderAPI, ABC):
         if isinstance(exception, Web3ContractLogicError) and no_reason:
             # Check for custom exception data and use that as the message instead.
             # This allows compiler exception enrichment to function.
-            if data != "no data" and is_hex(data):
+            if data and data != "0x" and is_hex(data):
                 message = add_0x_prefix(data)
+                no_reason = False
 
             else:
                 if trace is None and txn is not None:
