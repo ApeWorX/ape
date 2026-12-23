@@ -133,6 +133,7 @@ data-aria-dark="Switch to auto color mode">
 <li><a class="reference internal" href="#ape_accounts.accounts.AccountContainer"><code class="docutils literal notranslate"><span class="pre">AccountContainer</span></code></a><ul>
 <li><a class="reference internal" href="#ape_accounts.accounts.AccountContainer.accounts"><code class="docutils literal notranslate"><span class="pre">AccountContainer.accounts</span></code></a></li>
 <li><a class="reference internal" href="#ape_accounts.accounts.AccountContainer.aliases"><code class="docutils literal notranslate"><span class="pre">AccountContainer.aliases</span></code></a></li>
+<li><a class="reference internal" href="#ape_accounts.accounts.AccountContainer.create_account"><code class="docutils literal notranslate"><span class="pre">AccountContainer.create_account()</span></code></a></li>
 </ul>
 </li>
 <li><a class="reference internal" href="#ape_accounts.accounts.ApeSigner"><code class="docutils literal notranslate"><span class="pre">ApeSigner</span></code></a><ul>
@@ -146,10 +147,14 @@ data-aria-dark="Switch to auto color mode">
 <li><a class="reference internal" href="#ape_accounts.accounts.ApeSigner.sign_transaction"><code class="docutils literal notranslate"><span class="pre">ApeSigner.sign_transaction()</span></code></a></li>
 </ul>
 </li>
+<li><a class="reference internal" href="#ape_accounts.accounts.BaseKeyfileAccount"><code class="docutils literal notranslate"><span class="pre">BaseKeyfileAccount</span></code></a><ul>
+<li><a class="reference internal" href="#ape_accounts.accounts.BaseKeyfileAccount.alias"><code class="docutils literal notranslate"><span class="pre">BaseKeyfileAccount.alias</span></code></a></li>
+<li><a class="reference internal" href="#ape_accounts.accounts.BaseKeyfileAccount.encrypt_secret"><code class="docutils literal notranslate"><span class="pre">BaseKeyfileAccount.encrypt_secret()</span></code></a></li>
+</ul>
+</li>
 <li><a class="reference internal" href="#ape_accounts.accounts.InvalidPasswordError"><code class="docutils literal notranslate"><span class="pre">InvalidPasswordError</span></code></a></li>
 <li><a class="reference internal" href="#ape_accounts.accounts.KeyfileAccount"><code class="docutils literal notranslate"><span class="pre">KeyfileAccount</span></code></a><ul>
 <li><a class="reference internal" href="#ape_accounts.accounts.KeyfileAccount.address"><code class="docutils literal notranslate"><span class="pre">KeyfileAccount.address</span></code></a></li>
-<li><a class="reference internal" href="#ape_accounts.accounts.KeyfileAccount.alias"><code class="docutils literal notranslate"><span class="pre">KeyfileAccount.alias</span></code></a></li>
 <li><a class="reference internal" href="#ape_accounts.accounts.KeyfileAccount.public_key"><code class="docutils literal notranslate"><span class="pre">KeyfileAccount.public_key</span></code></a></li>
 <li><a class="reference internal" href="#ape_accounts.accounts.KeyfileAccount.remove_delegate"><code class="docutils literal notranslate"><span class="pre">KeyfileAccount.remove_delegate()</span></code></a></li>
 <li><a class="reference internal" href="#ape_accounts.accounts.KeyfileAccount.set_autosign"><code class="docutils literal notranslate"><span class="pre">KeyfileAccount.set_autosign()</span></code></a></li>
@@ -233,7 +238,8 @@ data-aria-dark="Switch to auto color mode">
 <dl class="py class">
 <dt class="sig sig-object py" id="ape_accounts.accounts.AccountContainer">
 <em class="property"><span class="pre">class</span><span class="w"> </span></em><span class="sig-prename descclassname"><span class="pre">ape_accounts.accounts.</span></span><span class="sig-name descname"><span class="pre">AccountContainer</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="o"><span class="pre">*</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">name</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">str</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">account_type</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">type</span><span class="p"><span class="pre">[</span></span><a class="reference internal" href="api.html#ape.api.accounts.AccountAPI" title="ape.api.accounts.AccountAPI"><span class="pre">AccountAPI</span></a><span class="p"><span class="pre">]</span></span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#ape_accounts.accounts.AccountContainer" title="Link to this definition">#</a></dt>
-<dd><dl class="py property">
+<dd><p>A folder of encrypted keyfiles, each loaded as this container’s <code class="docutils literal notranslate"><span class="pre">account_type</span></code>.</p>
+<dl class="py property">
 <dt class="sig sig-object py" id="ape_accounts.accounts.AccountContainer.accounts">
 <em class="property"><span class="pre">property</span><span class="w"> </span></em><span class="sig-name descname"><span class="pre">accounts</span></span><em class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">Iterator</span><span class="p"><span class="pre">[</span></span><a class="reference internal" href="api.html#ape.api.accounts.AccountAPI" title="ape.api.accounts.AccountAPI"><span class="pre">AccountAPI</span></a><span class="p"><span class="pre">]</span></span></em><a class="headerlink" href="#ape_accounts.accounts.AccountContainer.accounts" title="Link to this definition">#</a></dt>
 <dd><p>All accounts.</p>
@@ -253,6 +259,12 @@ data-aria-dark="Switch to auto color mode">
 <dd class="field-odd"><p>Iterator[str]</p>
 </dd>
 </dl>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="ape_accounts.accounts.AccountContainer.create_account">
+<span class="sig-name descname"><span class="pre">create_account</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">alias</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">str</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">passphrase</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">str</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">secret</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">bytes</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference internal" href="#ape_accounts.accounts.BaseKeyfileAccount" title="ape_accounts.accounts.BaseKeyfileAccount"><span class="pre">BaseKeyfileAccount</span></a></span></span><a class="headerlink" href="#ape_accounts.accounts.AccountContainer.create_account" title="Link to this definition">#</a></dt>
+<dd><p>Encrypt <code class="docutils literal notranslate"><span class="pre">secret</span></code> into a new keyfile named <code class="docutils literal notranslate"><span class="pre">alias</span></code> and return its account.</p>
 </dd></dl>
 
 </dd></dl>
@@ -420,6 +432,24 @@ Returns <code class="docutils literal notranslate"><span class="pre">None</span>
 
 </dd></dl>
 
+<dl class="py class">
+<dt class="sig sig-object py" id="ape_accounts.accounts.BaseKeyfileAccount">
+<em class="property"><span class="pre">class</span><span class="w"> </span></em><span class="sig-prename descclassname"><span class="pre">ape_accounts.accounts.</span></span><span class="sig-name descname"><span class="pre">BaseKeyfileAccount</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="o"><span class="pre">*</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">keyfile_path</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Path</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">locked</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">bool</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">True</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#ape_accounts.accounts.BaseKeyfileAccount" title="Link to this definition">#</a></dt>
+<dd><p>An account whose secret key lives in an encrypted keyfile.</p>
+<dl class="py property">
+<dt class="sig sig-object py" id="ape_accounts.accounts.BaseKeyfileAccount.alias">
+<em class="property"><span class="pre">property</span><span class="w"> </span></em><span class="sig-name descname"><span class="pre">alias</span></span><em class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">str</span></em><a class="headerlink" href="#ape_accounts.accounts.BaseKeyfileAccount.alias" title="Link to this definition">#</a></dt>
+<dd><p>A shortened-name for quicker access to the account.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="ape_accounts.accounts.BaseKeyfileAccount.encrypt_secret">
+<em class="property"><span class="pre">classmethod</span><span class="w"> </span></em><span class="sig-name descname"><span class="pre">encrypt_secret</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">secret</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">bytes</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">passphrase</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">str</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">dict</span></span></span><a class="headerlink" href="#ape_accounts.accounts.BaseKeyfileAccount.encrypt_secret" title="Link to this definition">#</a></dt>
+<dd><p>The keyfile contents storing <code class="docutils literal notranslate"><span class="pre">secret</span></code> encrypted with <code class="docutils literal notranslate"><span class="pre">passphrase</span></code>.</p>
+</dd></dl>
+
+</dd></dl>
+
 <dl class="py exception">
 <dt class="sig sig-object py" id="ape_accounts.accounts.InvalidPasswordError">
 <em class="property"><span class="pre">exception</span><span class="w"> </span></em><span class="sig-prename descclassname"><span class="pre">ape_accounts.accounts.</span></span><span class="sig-name descname"><span class="pre">InvalidPasswordError</span></span><a class="headerlink" href="#ape_accounts.accounts.InvalidPasswordError" title="Link to this definition">#</a></dt>
@@ -433,12 +463,6 @@ Returns <code class="docutils literal notranslate"><span class="pre">None</span>
 <dt class="sig sig-object py" id="ape_accounts.accounts.KeyfileAccount.address">
 <em class="property"><span class="pre">property</span><span class="w"> </span></em><span class="sig-name descname"><span class="pre">address</span></span><em class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">Annotated</span><span class="p"><span class="pre">[</span></span><span class="pre">ChecksumAddress</span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="pre">_AddressValidator</span><span class="p"><span class="pre">]</span></span></em><a class="headerlink" href="#ape_accounts.accounts.KeyfileAccount.address" title="Link to this definition">#</a></dt>
 <dd><p>The address of this account. Subclasses must override and provide this value.</p>
-</dd></dl>
-
-<dl class="py property">
-<dt class="sig sig-object py" id="ape_accounts.accounts.KeyfileAccount.alias">
-<em class="property"><span class="pre">property</span><span class="w"> </span></em><span class="sig-name descname"><span class="pre">alias</span></span><em class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">str</span></em><a class="headerlink" href="#ape_accounts.accounts.KeyfileAccount.alias" title="Link to this definition">#</a></dt>
-<dd><p>A shortened-name for quicker access to the account.</p>
 </dd></dl>
 
 <dl class="py property">
