@@ -12,6 +12,7 @@ from ape.cli.choices import (
     _ACCOUNT_TYPE_FILTER,
     _NONE_NETWORK,
     AccountAliasPromptChoice,
+    LazyChoice,
     NetworkChoice,
     OutputFormat,
     output_format_choice,
@@ -609,18 +610,19 @@ def _excluded_compilers_callback(ctx, param, value):
 
 
 def excluded_compilers_option(**kwargs):
-    from ape.utils.basemodel import ManagerAccessMixin
+    def get_compiler_names() -> list[str]:
+        from ape.utils.basemodel import ManagerAccessMixin
 
-    registered_compilers_options = [
-        compiler.name
-        for compiler in ManagerAccessMixin.compiler_manager.registered_compilers.values()
-    ]
+        return [
+            compiler.name
+            for compiler in ManagerAccessMixin.compiler_manager.registered_compilers.values()
+        ]
 
     return click.option(
         "--exclude-compiler",
         "excluded_compilers",
         help="Exclude specific compilers from the compilation process",
-        type=click.Choice(registered_compilers_options, case_sensitive=False),
+        type=LazyChoice(get_compiler_names, case_sensitive=False),
         callback=_excluded_compilers_callback,
         multiple=True,
         **kwargs,

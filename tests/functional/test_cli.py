@@ -23,6 +23,7 @@ from ape.cli import (
 )
 from ape.cli.choices import _NONE_NETWORK, _get_networks_sequence_from_cache
 from ape.cli.commands import get_param_from_ctx, parse_network
+from ape.cli.options import excluded_compilers_option
 from ape.exceptions import AccountsError
 from ape.logging import LogLevel, logger
 from tests.conftest import geth_process_test, skip_if_plugin_installed
@@ -982,3 +983,20 @@ def test_config_override_option(runner):
     result = runner.invoke(cli, ("--config-override", '{"foo": "bar"}'))
     assert result.exit_code == 0
     assert not result.exception
+
+
+def test_excluded_compilers_option_lazy_choices(runner):
+    @click.command()
+    @excluded_compilers_option()
+    def cmd(excluded_compilers):
+        click.echo(f"{excluded_compilers}")
+
+    assert "choices" not in vars(cmd.params[0].type)
+
+    result = runner.invoke(cmd, ("--exclude-compiler", "ETHPM"))
+    assert result.exit_code == 0, result.output
+    assert "['ethpm']" in result.output
+
+    result = runner.invoke(cmd, ("--exclude-compiler", "foobar"))
+    assert result.exit_code == 2
+    assert "'foobar' is not one of" in result.output

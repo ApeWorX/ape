@@ -659,8 +659,10 @@ class ContractEvent(BaseInterfaceModel):
         # len(args) keeps the "too many args" safety without breaking the
         # "partial args" use-case.
         input_names = (ipt.name for ipt in islice(self.abi.inputs, len(args)))
-        event_args: dict[Any, Any] = dict(zip(input_names, args, strict=True))
-        if overlapping_keys := set(event_args).intersection(kwargs):
+        event_args: dict[str | None, Any] = dict(zip(input_names, args, strict=True))
+        if overlapping_keys := [
+            key for key in event_args if isinstance(key, str) and key in kwargs
+        ]:
             raise ValueError(
                 f"Overlapping keys found in arguments: '{', '.join(overlapping_keys)}'."
             )
@@ -669,9 +671,11 @@ class ContractEvent(BaseInterfaceModel):
         event_args.update(kwargs)
 
         # Check that event_args.keys() is a subset of the expected input names
-        keys_given = set(event_args.keys())
-        keys_expected = {ipt.name for ipt in self.abi.inputs}
-        if unknown_input_names := keys_given - keys_expected:
+        keys_expected = {ipt.name for ipt in self.abi.inputs if ipt.name}
+        unknown_input_names = {
+            key for key in event_args if isinstance(key, str) and key not in keys_expected
+        }
+        if unknown_input_names:
             message = "Unknown keys: "
             sections = []
             for unknown in unknown_input_names:

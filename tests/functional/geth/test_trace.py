@@ -3,9 +3,10 @@ import re
 import pytest
 from ethpm_types import MethodABI
 from ethpm_types.abi import ABIType
-from evm_trace import CallTreeNode
+from evm_trace import CallTreeNode, CallType
 from hexbytes import HexBytes
 
+from ape.exceptions import APINotImplementedError
 from ape.utils import run_in_tempdir
 from ape_ethereum.trace import CallTrace, Trace, TraceApproach, TransactionTrace
 from tests.conftest import geth_process_test
@@ -241,6 +242,214 @@ def test_get_gas_report_deploy(gas_tracker, geth_contract):
     contract_name = geth_contract.contract_type.name
     expected = {contract_name: {"__new__": [tx.gas_used]}}
     assert actual == expected
+
+
+def _parity_gas_used(trace_item: dict) -> int:
+    return int(trace_item["result"]["gasUsed"], 16)
+
+
+def _require_parity_trace(provider):
+    try:
+        provider.make_request("trace_transaction", [f"0x{'00' * 32}"])
+    except APINotImplementedError:
+        pytest.skip("Geth node does not implement trace_transaction")
+    except Exception:  # noqa: BLE001
+        return
+
+
+@geth_process_test
+def test_parity_root_gas_cost_matches_receipt(geth_provider, geth_account, geth_contract):
+    _require_parity_trace(geth_provider)
+    receipt = geth_contract.setNumber(924, sender=geth_account)
+    raw_trace = geth_provider.make_request("trace_transaction", [receipt.txn_hash])
+    parity_root_gas = _parity_gas_used(raw_trace[0])
+    trace = geth_provider.get_transaction_trace(
+        receipt.txn_hash, call_trace_approach=TraceApproach.PARITY
+    )
+    calltree = trace.get_calltree()
+
+    assert parity_root_gas < receipt.gas_used
+    assert calltree.gas_cost == receipt.gas_used
+
+
+@geth_process_test
+def test_parity_root_gas_cost_matches_receipt_deploy(geth_provider, geth_contract):
+    _require_parity_trace(geth_provider)
+    receipt = geth_contract.creation_metadata.receipt
+    raw_trace = geth_provider.make_request("trace_transaction", [receipt.txn_hash])
+    parity_root_gas = _parity_gas_used(raw_trace[0])
+    trace = geth_provider.get_transaction_trace(
+        receipt.txn_hash, call_trace_approach=TraceApproach.PARITY
+    )
+    calltree = trace.get_calltree()
+
+    assert parity_root_gas < receipt.gas_used
+    assert calltree.gas_cost == receipt.gas_used
+
+
+@geth_process_test
+def test_parity_nested_gas_cost_keeps_execution_gas(
+    geth_provider, owner, contract_with_call_depth_geth
+):
+    _require_parity_trace(geth_provider)
+    receipt = contract_with_call_depth_geth.methodWithoutArguments(sender=owner)
+    raw_trace = geth_provider.make_request("trace_transaction", [receipt.txn_hash])
+    nested_gas = _parity_gas_used(raw_trace[1])
+    trace = geth_provider.get_transaction_trace(
+        receipt.txn_hash, call_trace_approach=TraceApproach.PARITY
+    )
+    calltree = trace.get_calltree()
+
+    assert calltree.gas_cost == receipt.gas_used
+    assert calltree.calls
+    assert calltree.calls[0].gas_cost == nested_gas
+    assert nested_gas != receipt.gas_used
+
+
+@geth_process_test
+def test_parity_root_gas_cost_matches_receipt_reverted(geth_provider, geth_contract, accounts):
+    _require_parity_trace(geth_provider)
+    receipt = geth_contract.setNumber(100199, sender=accounts[0], raise_on_revert=False)
+    trace = geth_provider.get_transaction_trace(
+        receipt.txn_hash, call_trace_approach=TraceApproach.PARITY
+    )
+
+    assert receipt.failed
+    assert trace.get_calltree().gas_cost == receipt.gas_used
+
+
+@geth_process_test
+def test_parity_root_gas_cost_keeps_trace_gas_when_receipt_missing(
+    parity_trace_response, geth_provider, mock_web3, mocker
+):
+    tx_hash = "0x3cef4aaa52b97b6b61aa32b3afcecb0d14f7862ca80fdc76504c37a9374645c4"
+    parity_root_gas = _parity_gas_used(parity_trace_response["result"][0])
+    default_make_request = geth_provider.web3.provider.make_request
+
+    def hacked_make_request(rpc, arguments):
+        if rpc == "trace_transaction":
+            return parity_trace_response
+
+        return default_make_request(rpc, arguments)
+
+    mock_web3.provider.make_request.side_effect = hacked_make_request
+    original_web3 = geth_provider._web3
+    geth_provider._web3 = mock_web3
+    try:
+        trace = geth_provider.get_transaction_trace(
+            tx_hash, call_trace_approach=TraceApproach.PARITY
+        )
+        trace.__dict__["transaction"] = mocker.MagicMock()
+        assert trace.get_calltree().gas_cost == parity_root_gas
+    finally:
+        geth_provider._web3 = original_web3
+
+
+_RECEIPT_GAS_APPROACHES = (TraceApproach.PARITY, TraceApproach.GETH_CALL_TRACER)
+
+
+def _forced_trace(txn_hash, approach):
+    return TransactionTrace(transaction_hash=txn_hash, call_trace_approach=approach)
+
+
+@geth_process_test
+@pytest.mark.parametrize("approach", _RECEIPT_GAS_APPROACHES)
+def test_live_trace_call_gas_matches_receipt(approach, geth_provider, geth_account, geth_contract):
+    if approach is TraceApproach.PARITY:
+        _require_parity_trace(geth_provider)
+    receipt = geth_contract.setNumber(924, sender=geth_account)
+    trace = _forced_trace(receipt.txn_hash, approach)
+    contract_name = geth_contract.contract_type.name
+
+    assert trace.call_trace_approach is approach
+    assert trace.get_calltree().gas_cost == receipt.gas_used
+    assert trace.get_gas_report() == {contract_name: {"setNumber(uint256)": [receipt.gas_used]}}
+
+
+@geth_process_test
+@pytest.mark.parametrize("approach", _RECEIPT_GAS_APPROACHES)
+def test_live_trace_deploy_gas_matches_receipt(approach, geth_provider, geth_contract):
+    if approach is TraceApproach.PARITY:
+        _require_parity_trace(geth_provider)
+    receipt = geth_contract.creation_metadata.receipt
+    trace = _forced_trace(receipt.txn_hash, approach)
+    contract_name = geth_contract.contract_type.name
+
+    assert trace.call_trace_approach is approach
+    assert trace.get_calltree().gas_cost == receipt.gas_used
+    assert trace.get_gas_report() == {contract_name: {"__new__": [receipt.gas_used]}}
+
+
+@geth_process_test
+@pytest.mark.parametrize("approach", _RECEIPT_GAS_APPROACHES)
+def test_live_trace_nested_calls(approach, geth_provider, owner, contract_with_call_depth_geth):
+    if approach is TraceApproach.PARITY:
+        _require_parity_trace(geth_provider)
+    receipt = contract_with_call_depth_geth.methodWithoutArguments(sender=owner)
+    trace = _forced_trace(receipt.txn_hash, approach)
+    calltree = trace.get_calltree()
+
+    assert trace.call_trace_approach is approach
+    assert calltree.gas_cost == receipt.gas_used
+    assert calltree.calls
+    assert calltree.calls[0].gas_cost is not None
+
+
+@geth_process_test
+@pytest.mark.parametrize("approach", _RECEIPT_GAS_APPROACHES)
+def test_live_trace_reverted_gas_matches_receipt(approach, geth_provider, geth_contract, accounts):
+    if approach is TraceApproach.PARITY:
+        _require_parity_trace(geth_provider)
+    receipt = geth_contract.setNumber(100199, sender=accounts[0], raise_on_revert=False)
+    trace = _forced_trace(receipt.txn_hash, approach)
+    calltree = trace.get_calltree()
+
+    assert receipt.failed
+    assert trace.call_trace_approach is approach
+    assert calltree.failed
+    assert calltree.gas_cost == receipt.gas_used
+
+
+@geth_process_test
+def test_live_struct_log_parse_call(geth_provider, geth_account, geth_contract):
+    receipt = geth_contract.setNumber(924, sender=geth_account)
+    trace = _forced_trace(receipt.txn_hash, TraceApproach.GETH_STRUCT_LOG_PARSE)
+    calltree = trace.get_calltree()
+
+    assert trace.call_trace_approach is TraceApproach.GETH_STRUCT_LOG_PARSE
+    assert not calltree.failed
+    assert calltree.call_type == CallType.CALL
+
+
+@geth_process_test
+def test_live_struct_log_parse_deploy(geth_provider, geth_contract):
+    receipt = geth_contract.creation_metadata.receipt
+    trace = _forced_trace(receipt.txn_hash, TraceApproach.GETH_STRUCT_LOG_PARSE)
+    calltree = trace.get_calltree()
+
+    assert trace.call_trace_approach is TraceApproach.GETH_STRUCT_LOG_PARSE
+    assert calltree.call_type == CallType.CREATE
+
+
+@geth_process_test
+def test_live_struct_log_parse_nested_calls(geth_provider, owner, contract_with_call_depth_geth):
+    receipt = contract_with_call_depth_geth.methodWithoutArguments(sender=owner)
+    trace = _forced_trace(receipt.txn_hash, TraceApproach.GETH_STRUCT_LOG_PARSE)
+    calltree = trace.get_calltree()
+
+    assert trace.call_trace_approach is TraceApproach.GETH_STRUCT_LOG_PARSE
+    assert calltree.calls
+
+
+@geth_process_test
+def test_live_struct_log_parse_reverted(geth_provider, geth_contract, accounts):
+    receipt = geth_contract.setNumber(100199, sender=accounts[0], raise_on_revert=False)
+    trace = _forced_trace(receipt.txn_hash, TraceApproach.GETH_STRUCT_LOG_PARSE)
+    calltree = trace.get_calltree()
+
+    assert receipt.failed
+    assert trace.call_trace_approach is TraceApproach.GETH_STRUCT_LOG_PARSE
+    assert calltree.failed
 
 
 @geth_process_test
