@@ -290,8 +290,12 @@ class ScriptCommand(click.MultiCommand):
 
     def get_command(self, ctx, name):
         script_path = Path(name)
+        if runner_command := self._get_runner_command(script_path.absolute()):
+            self._command_called, cmd = runner_command
+            return cmd
+
         if script_path.exists():
-            name, _ = self._find_script_runner(script_path) or (script_path.stem, None)
+            name = script_path.stem
 
         if name in self.commands:
             self._command_called = name

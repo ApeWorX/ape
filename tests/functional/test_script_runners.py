@@ -13,7 +13,7 @@ from ape_run._cli import ScriptCommand
 
 class EchoScriptRunner(ScriptRunnerAPI):
     def get_command(self, script_path: Path, name: str) -> click.Command:
-        @click.command(name=name)
+        @click.command(name=name, short_help=f"{script_path.relative_to(Path.cwd())}")
         def run():
             click.echo(f"ran {script_path.name}")
 
@@ -113,12 +113,26 @@ def test_commands_runner_raises(
     assert sorted(ScriptCommand(name="run").commands) == ["hello"]
 
 
-def test_commands_python_script_shares_name(
-    echo_script_runner_plugin, project_with_foreign_scripts
+@pytest.mark.parametrize(
+    "script,expected",
+    [
+        pytest.param("hello", "Run 'hello.py:main'", id="name"),
+        pytest.param("scripts/hello.py", "Run 'hello.py:main'", id="python_path"),
+        pytest.param("scripts/hello.s.sol", "scripts/hello.s.sol", id="same_folder_path"),
+        pytest.param("script/hello.s.sol", "script/hello.s.sol", id="other_folder_path"),
+        pytest.param("script/nested/hello.s.sol", "script/nested/hello.s.sol", id="nested_path"),
+    ],
+)
+def test_get_command_scripts_share_name(
+    echo_script_runner_plugin, project_with_foreign_scripts, script, expected
 ):
-    (project_with_foreign_scripts / "scripts" / "hello.s.sol").write_text("// hello\n")
-    short_help = ScriptCommand(name="run").commands["hello"].short_help
-    assert short_help == "Run 'hello.py:main'"
+    for folder in ("scripts", "script", "script/nested"):
+        (project_with_foreign_scripts / folder).mkdir(exist_ok=True)
+        (project_with_foreign_scripts / folder / "hello.s.sol").write_text("// hello\n")
+
+    command = ScriptCommand(name="run").get_command(None, script)
+    assert command.name == "hello"
+    assert command.short_help == expected
 
 
 def test_commands_folder_without_scripts(echo_script_runner_plugin, project_with_foreign_scripts):
