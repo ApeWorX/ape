@@ -243,6 +243,94 @@ def test_get_gas_report_deploy(gas_tracker, geth_contract):
     assert actual == expected
 
 
+def _parity_gas_used(trace_item: dict) -> int:
+    return int(trace_item["result"]["gasUsed"], 16)
+
+
+@geth_process_test
+def test_parity_root_gas_cost_matches_receipt(geth_provider, geth_account, geth_contract):
+    receipt = geth_contract.setNumber(924, sender=geth_account)
+    raw_trace = geth_provider.make_request("trace_transaction", [receipt.txn_hash])
+    parity_root_gas = _parity_gas_used(raw_trace[0])
+    trace = geth_provider.get_transaction_trace(
+        receipt.txn_hash, call_trace_approach=TraceApproach.PARITY
+    )
+    calltree = trace.get_calltree()
+
+    assert parity_root_gas < receipt.gas_used
+    assert calltree.gas_cost == receipt.gas_used
+
+
+@geth_process_test
+def test_parity_root_gas_cost_matches_receipt_deploy(geth_provider, geth_contract):
+    receipt = geth_contract.creation_metadata.receipt
+    raw_trace = geth_provider.make_request("trace_transaction", [receipt.txn_hash])
+    parity_root_gas = _parity_gas_used(raw_trace[0])
+    trace = geth_provider.get_transaction_trace(
+        receipt.txn_hash, call_trace_approach=TraceApproach.PARITY
+    )
+    calltree = trace.get_calltree()
+
+    assert parity_root_gas < receipt.gas_used
+    assert calltree.gas_cost == receipt.gas_used
+
+
+@geth_process_test
+def test_parity_nested_gas_cost_keeps_execution_gas(
+    geth_provider, owner, contract_with_call_depth_geth
+):
+    receipt = contract_with_call_depth_geth.methodWithoutArguments(sender=owner)
+    raw_trace = geth_provider.make_request("trace_transaction", [receipt.txn_hash])
+    nested_gas = _parity_gas_used(raw_trace[1])
+    trace = geth_provider.get_transaction_trace(
+        receipt.txn_hash, call_trace_approach=TraceApproach.PARITY
+    )
+    calltree = trace.get_calltree()
+
+    assert calltree.gas_cost == receipt.gas_used
+    assert calltree.calls
+    assert calltree.calls[0].gas_cost == nested_gas
+    assert nested_gas != receipt.gas_used
+
+
+@geth_process_test
+def test_parity_root_gas_cost_matches_receipt_reverted(geth_provider, geth_contract, accounts):
+    receipt = geth_contract.setNumber(100199, sender=accounts[0], raise_on_revert=False)
+    trace = geth_provider.get_transaction_trace(
+        receipt.txn_hash, call_trace_approach=TraceApproach.PARITY
+    )
+
+    assert receipt.failed
+    assert trace.get_calltree().gas_cost == receipt.gas_used
+
+
+@geth_process_test
+def test_parity_root_gas_cost_keeps_trace_gas_when_receipt_missing(
+    parity_trace_response, geth_provider, mock_web3, mocker
+):
+    tx_hash = "0x3cef4aaa52b97b6b61aa32b3afcecb0d14f7862ca80fdc76504c37a9374645c4"
+    parity_root_gas = _parity_gas_used(parity_trace_response["result"][0])
+    default_make_request = geth_provider.web3.provider.make_request
+
+    def hacked_make_request(rpc, arguments):
+        if rpc == "trace_transaction":
+            return parity_trace_response
+
+        return default_make_request(rpc, arguments)
+
+    mock_web3.provider.make_request.side_effect = hacked_make_request
+    original_web3 = geth_provider._web3
+    geth_provider._web3 = mock_web3
+    try:
+        trace = geth_provider.get_transaction_trace(
+            tx_hash, call_trace_approach=TraceApproach.PARITY
+        )
+        trace.__dict__["transaction"] = mocker.MagicMock()
+        assert trace.get_calltree().gas_cost == parity_root_gas
+    finally:
+        geth_provider._web3 = original_web3
+
+
 @geth_process_test
 def test_transaction_trace_create(vyper_contract_instance):
     tx_hash = vyper_contract_instance.creation_metadata.txn_hash
