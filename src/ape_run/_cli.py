@@ -3,9 +3,10 @@ import os
 import sys
 import traceback
 from contextlib import contextmanager
+from functools import cached_property
 from pathlib import Path
 from runpy import run_module
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import click
 
@@ -13,6 +14,12 @@ from ape.cli.commands import ConnectedProviderCommand
 from ape.cli.options import _VERBOSITY_VALUES, _create_verbosity_kwargs, verbosity_option
 from ape.exceptions import ApeException, handle_ape_exception
 from ape.logging import logger
+
+if TYPE_CHECKING:
+    from ape.api.scripts import ScriptRunnerAPI
+
+PYTHON_SCRIPTS_FOLDER_NAME = "scripts"
+SCRIPTS_FOLDER_NAMES = (PYTHON_SCRIPTS_FOLDER_NAME, "script")
 
 
 @contextmanager
@@ -176,20 +183,57 @@ class ScriptCommand(click.MultiCommand):
 
             return call
 
+    @cached_property
+    def script_runners(self) -> dict[str, "ScriptRunnerAPI"]:
+        """
+        Each plugin-registered script extension mapped to the runner for it.
+        Loads every plugin, so only reference it for a script that is not Python.
+        """
+        from ape.utils.basemodel import ManagerAccessMixin as access
+
+        script_runners: dict[str, ScriptRunnerAPI] = {}
+        for plugin_name, (
+            extensions,
+            runner_class,
+        ) in access.plugin_manager.register_script_runner:
+            try:
+                runner = runner_class()
+            except Exception as err:  # noqa: BLE001
+                logger.error_from_exception(
+                    err, f"Failed to load the script runner from plugin '{plugin_name}'"
+                )
+                continue
+
+            for extension in extensions:
+                if extension in script_runners:
+                    logger.warning(
+                        f"Ignoring '{extension}' scripts from plugin '{plugin_name}': "
+                        "another plugin already runs them."
+                    )
+                    continue
+
+                script_runners[extension] = runner
+
+        return script_runners
+
     @property
     def commands(self) -> dict[str, click.Command | click.Group]:
         # perf: Don't reference `.local_project.scripts_folder` here;
         #   it's too slow when doing just doing `--help`.
-        scripts_folder = Path.cwd() / "scripts"
-        if not scripts_folder.is_dir():
-            return {}
+        commands: dict[str, click.Command | click.Group] = {}
+        for folder_name in SCRIPTS_FOLDER_NAMES:
+            scripts_folder = Path.cwd() / folder_name
+            if scripts_folder.is_dir():
+                runs_python = folder_name == PYTHON_SCRIPTS_FOLDER_NAME
+                commands = {**self._get_cli_commands(scripts_folder, runs_python), **commands}
 
-        return self._get_cli_commands(scripts_folder)
+        return commands
 
-    def _get_cli_commands(self, base_path: Path) -> dict:
+    def _get_cli_commands(self, base_path: Path, runs_python: bool = True) -> dict:
         commands: dict[str, click.Command] = {}
 
-        for filepath in base_path.iterdir():
+        # Python scripts come last, to win over a foreign script of the same name.
+        for filepath in sorted(base_path.iterdir(), key=lambda path: (path.suffix == ".py", path)):
             if filepath.stem.startswith("_"):
                 continue  # Ignore any "private" files
 
@@ -197,25 +241,61 @@ class ScriptCommand(click.MultiCommand):
                 group = click.Group(
                     name=filepath.stem, short_help=f"Run a script from '{filepath.stem}'"
                 )
-                subcommands = self._get_cli_commands(filepath)
+                subcommands = self._get_cli_commands(filepath, runs_python)
+                if not subcommands and not runs_python:
+                    continue
+
                 for subcommand in subcommands.values():
                     group.add_command(subcommand)
 
                 commands[filepath.stem] = group
 
-            if filepath.suffix == ".py":
+            if filepath.suffix == ".py" and runs_python:
                 cmd = self._get_command(filepath)
                 if cmd:  # NOTE: Don't allow calling commands that failed to load
                     commands[filepath.stem] = cmd
 
+            elif runner_command := self._get_runner_command(filepath):
+                name, cmd = runner_command
+                commands[name] = cmd
+
         return commands
+
+    def _get_runner_command(self, filepath: Path) -> tuple[str, click.Command] | None:
+        if not (script_runner := self._find_script_runner(filepath)):
+            return None
+
+        name, runner = script_runner
+        try:
+            cmd = runner.get_command(filepath, name)
+        except Exception as err:  # noqa: BLE001
+            logger.error_from_exception(err, f"Exception while parsing script: {filepath.name}")
+            return None  # Prevents stalling scripts
+
+        return (name, cmd) if cmd else None
+
+    def _find_script_runner(self, filepath: Path) -> tuple[str, "ScriptRunnerAPI"] | None:
+        if filepath.suffix == ".py" or not filepath.is_file():
+            return None
+
+        extensions = [ext for ext in self.script_runners if filepath.name.endswith(ext)]
+        if not extensions:
+            return None
+
+        extension = max(extensions, key=len)
+        return filepath.name.removesuffix(extension), self.script_runners[extension]
 
     def list_commands(self, ctx):
         return sorted(self.commands)
 
     def get_command(self, ctx, name):
-        if Path(name).exists():
-            name = Path(name).stem
+        script_path = Path(name)
+        if runner_command := self._get_runner_command(script_path.absolute()):
+            self._command_called, cmd = runner_command
+            return cmd
+
+        if script_path.exists():
+            name = script_path.stem
 
         if name in self.commands:
             self._command_called = name
