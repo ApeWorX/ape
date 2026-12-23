@@ -953,6 +953,46 @@ class CustomError(ContractLogicError):
         return f"{name}({calldata})"
 
 
+class AmbiguousCustomError(ContractLogicError):
+    """
+    Raised when the revert data's selector matches custom errors with different
+    signatures in several known contract types, so the raised error is unknown.
+    """
+
+    def __init__(
+        self,
+        selector: str,
+        candidates: list[tuple["ErrorABI", dict[str, Any] | None]],
+        txn: FailedTxn | None = None,
+        trace: _TRACE_ARG = None,
+        contract_address: "AddressType | None" = None,
+        base_err: Exception | None = None,
+        source_traceback: _SOURCE_TRACEBACK_ARG = None,
+    ):
+        self.selector = selector
+        # Each matching error ABI with its decoded inputs, or ``None`` when they do not decode.
+        self.candidates = candidates
+        super().__init__(
+            f"Custom error {selector} matches several known errors: {self._format_candidates()}",
+            base_err=base_err,
+            contract_address=contract_address,
+            source_traceback=source_traceback,
+            trace=trace,
+            txn=txn,
+        )
+
+    def _format_candidates(self) -> str:
+        return ", ".join(
+            abi.signature
+            if inputs is None
+            else f"{abi.name}({', '.join(f'{k}={v!r}' for k, v in inputs.items())})"
+            for abi, inputs in sorted(self.candidates, key=lambda c: c[0].signature)
+        )
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({self._format_candidates()})"
+
+
 def _get_ape_traceback_from_tx(txn: FailedTxn) -> "SourceTraceback | None":
     from ape.api.transactions import ReceiptAPI
 
