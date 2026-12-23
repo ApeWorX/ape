@@ -6,7 +6,7 @@ from ape import Project
 from ape.managers.accounts import AccountManager
 from ape.managers.project import LocalProject
 from ape.utils import ManagerAccessMixin, create_tempdir
-from ape_console._cli import CONSOLE_EXTRAS_FILENAME, ApeConsoleNamespace, console
+from ape_console._cli import CONSOLE_EXTRAS_FILENAME, ApeConsoleNamespace, cli, console
 from ape_console.plugin import custom_exception_handler
 
 
@@ -28,6 +28,17 @@ def test_console_extras_uses_ape_namespace(mocker, mock_console):
     console(extra_locals=extras)
     actual = namespace_patch.call_args[1]
     assert actual["accounts"] == accounts_custom
+
+
+def test_console_ignore_extras(runner, mock_console, mocker):
+    load_extras = mocker.patch.object(ApeConsoleNamespace, "_load_extras_file", return_value={})
+    result = runner.invoke(cli, ["--ignore-extras"], catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+
+    namespace = mock_console.call_args[0][0]
+    assert isinstance(namespace["accounts"], AccountManager)
+    assert "ignore_extras" not in namespace
+    load_extras.assert_not_called()
 
 
 def test_console_custom_project(mock_console):

@@ -44,10 +44,11 @@ def _code_callback(ctx, param, value) -> list[str]:
 @ape_cli_context()
 @project_option(hidden=True, type=Path)  # Hidden as mostly used for test purposes.
 @click.option("-c", "--code", help="Program passed in as a string", callback=_code_callback)
-def cli(cli_ctx, project, code, provider_settings):
+@click.option("--ignore-extras", is_flag=True, help="Skip project and global console extras files.")
+def cli(cli_ctx, project, code, ignore_extras, provider_settings):
     """Opens a console for the local project."""
     verbose = cli_ctx.logger.level == logging.DEBUG
-    return console(project=project, verbose=verbose, code=code)
+    return console(project=project, verbose=verbose, code=code, ignore_extras=ignore_extras)
 
 
 def import_extras_file(file_path) -> ModuleType:
@@ -64,6 +65,8 @@ def import_extras_file(file_path) -> ModuleType:
 
 
 class ApeConsoleNamespace(dict):
+    ignore_extras: bool = False
+
     def __init__(self, **kwargs):
         # Initialize the dictionary with provided keyword arguments
         project = kwargs.get("project", self._ape.project)
@@ -138,6 +141,9 @@ class ApeConsoleNamespace(dict):
             return default
 
     def _get_extra(self, key: str):
+        if self.ignore_extras:
+            raise KeyError(key)
+
         try:
             return self._local_extras[key]
         except KeyError:
@@ -177,6 +183,7 @@ def console(
     extra_locals: dict | None = None,
     embed: bool = False,
     code: list[str] | None = None,
+    ignore_extras: bool = False,
 ):
     import IPython
     from IPython.terminal.ipapp import Config as IPythonConfig
@@ -220,10 +227,11 @@ def console(
         embed = True
 
     namespace = _create_namespace(**extra_locals)
+    namespace.ignore_extras = ignore_extras
     _launch_console(namespace, ipy_config, embed, banner, code=code)
 
 
-def _create_namespace(**values) -> dict:
+def _create_namespace(**values) -> ApeConsoleNamespace:
     # Abstracted for testing purposes.
     return ApeConsoleNamespace(**values)
 
