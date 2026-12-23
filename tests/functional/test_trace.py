@@ -264,6 +264,7 @@ def test_transaction_trace_when_client_version_erigon(
             ]
 
     mock_erigon.make_request.side_effect = side_effect
+    mock_erigon.get_receipt.return_value = tx
     trace = TransactionTrace.model_validate(
         {
             "call_trace_approach": None,
@@ -278,6 +279,7 @@ def test_transaction_trace_when_client_version_erigon(
     networks.provider = provider
     assert isinstance(actual, CallTreeNode)
     assert trace.call_trace_approach is TraceApproach.PARITY
+    assert actual.gas_cost == tx.gas_used
 
 
 def test_transaction_trace_provider_does_not_implement_client_version(

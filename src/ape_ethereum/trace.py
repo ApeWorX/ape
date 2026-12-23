@@ -565,7 +565,19 @@ class TransactionTrace(Trace):
             raise  # The ProviderError as-is
 
         parity_objects = ParityTraceList.model_validate(data)
-        return get_calltree_from_parity_trace(parity_objects)
+        # Parity ``result.gasUsed`` is execution gas only. Root ``gas_cost`` uses
+        # ``receipt.gas_used`` so gas reports include intrinsic transaction gas.
+        root_kwargs: dict[str, Any] = {}
+        try:
+            receipt = self.chain_manager.get_receipt(self.transaction_hash)
+        except Exception:  # noqa: BLE001
+            receipt = None
+
+        gas_used = getattr(receipt, "gas_used", None)
+        if isinstance(gas_used, int):
+            root_kwargs["gas_cost"] = gas_used
+
+        return get_calltree_from_parity_trace(parity_objects, **root_kwargs)
 
     def _get_basic_calltree(self) -> CallTreeNode:
         init_kwargs = self._get_tx_calltree_kwargs()
