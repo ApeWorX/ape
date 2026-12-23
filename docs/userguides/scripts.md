@@ -205,6 +205,6 @@ For example, a plugin that registers a runner for Foundry's `.s.sol` scripts mak
 ape run Deploy --network ethereum:sepolia:alchemy
 ```
 
-A runner picks up its scripts from `scripts/` and from its own folder, such as Foundry's `script/`.
+A runner picks up its scripts from the `scripts/` and `script/` folders.
 The command name is the file name without the runner's extension.
 To write one, implement {class}`~ape.api.scripts.ScriptRunnerAPI` and register it with the `register_script_runner` hook of {class}`~ape.plugins.scripts.ScriptRunnerPlugin`.

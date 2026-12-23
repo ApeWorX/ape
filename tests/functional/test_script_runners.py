@@ -12,10 +12,6 @@ from ape_run._cli import ScriptCommand
 
 
 class EchoScriptRunner(ScriptRunnerAPI):
-    @property
-    def scripts_folder_name(self) -> str:
-        return "script"
-
     def get_command(self, script_path: Path, name: str) -> click.Command:
         @click.command(name=name)
         def run():
@@ -130,3 +126,13 @@ def test_commands_folder_without_scripts(echo_script_runner_plugin, project_with
     helpers_folder.mkdir()
     (helpers_folder / "Base.sol").write_text("// base\n")
     assert "helpers" not in ScriptCommand(name="run").commands
+
+
+def test_commands_only_python_scripts_skips_plugins(tmp_path, monkeypatch):
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "hello.py").write_text("def main():\n    print('hello')\n")
+    monkeypatch.chdir(tmp_path)
+    script_command = ScriptCommand(name="run")
+    assert sorted(script_command.commands) == ["hello"]
+    assert script_command.get_command(None, "scripts/hello.py").name == "hello"
+    assert "script_runners" not in vars(script_command)

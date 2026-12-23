@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from ape.api.scripts import ScriptRunnerAPI
 
 PYTHON_SCRIPTS_FOLDER_NAME = "scripts"
+SCRIPTS_FOLDER_NAMES = (PYTHON_SCRIPTS_FOLDER_NAME, "script")
 
 
 @contextmanager
@@ -186,6 +187,7 @@ class ScriptCommand(click.MultiCommand):
     def script_runners(self) -> dict[str, "ScriptRunnerAPI"]:
         """
         Each plugin-registered script extension mapped to the runner for it.
+        Loads every plugin, so only reference it for a script that is not Python.
         """
         from ape.utils.basemodel import ManagerAccessMixin as access
 
@@ -219,22 +221,13 @@ class ScriptCommand(click.MultiCommand):
         # perf: Don't reference `.local_project.scripts_folder` here;
         #   it's too slow when doing just doing `--help`.
         commands: dict[str, click.Command | click.Group] = {}
-        for folder_name in self._get_scripts_folder_names():
+        for folder_name in SCRIPTS_FOLDER_NAMES:
             scripts_folder = Path.cwd() / folder_name
             if scripts_folder.is_dir():
                 runs_python = folder_name == PYTHON_SCRIPTS_FOLDER_NAME
                 commands = {**self._get_cli_commands(scripts_folder, runs_python), **commands}
 
         return commands
-
-    def _get_scripts_folder_names(self) -> list[str]:
-        runner_folder_names = {
-            runner.scripts_folder_name for runner in self.script_runners.values()
-        }
-        return [
-            PYTHON_SCRIPTS_FOLDER_NAME,
-            *sorted(runner_folder_names - {PYTHON_SCRIPTS_FOLDER_NAME}),
-        ]
 
     def _get_cli_commands(self, base_path: Path, runs_python: bool = True) -> dict:
         commands: dict[str, click.Command] = {}
@@ -269,7 +262,7 @@ class ScriptCommand(click.MultiCommand):
         return commands
 
     def _get_runner_command(self, filepath: Path) -> tuple[str, click.Command] | None:
-        if not filepath.is_file() or not (script_runner := self._find_script_runner(filepath)):
+        if not (script_runner := self._find_script_runner(filepath)):
             return None
 
         name, runner = script_runner
@@ -282,6 +275,9 @@ class ScriptCommand(click.MultiCommand):
         return (name, cmd) if cmd else None
 
     def _find_script_runner(self, filepath: Path) -> tuple[str, "ScriptRunnerAPI"] | None:
+        if filepath.suffix == ".py" or not filepath.is_file():
+            return None
+
         extensions = [ext for ext in self.script_runners if filepath.name.endswith(ext)]
         if not extensions:
             return None

@@ -11,19 +11,12 @@ if TYPE_CHECKING:
 class ScriptRunnerAPI(BaseInterfaceModel):
     """
     Script runner plugins turn script files of another language, such as Foundry's
-    ``.s.sol`` scripts, into ``ape run`` commands.
+    ``.s.sol`` scripts, into ``ape run`` commands. Scripts are found in a project's
+    ``scripts/`` and ``script/`` folders.
 
     See the `ape-foundry <https://github.com/ApeWorX/ape-foundry>`__ plugin for an example
     implementation of this API.
     """
-
-    @property
-    def scripts_folder_name(self) -> str:
-        """
-        The project folder, besides ``scripts/``, that holds this runner's scripts.
-        Defaults to ``scripts``.
-        """
-        return "scripts"
 
     @abstractmethod
     def get_command(self, script_path: Path, name: str) -> "click.Command | None":
