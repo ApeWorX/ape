@@ -440,6 +440,23 @@ def test_get_virtual_machine_error_when_txn_failed_with_revert_data(
     assert actual.revert_message == to_hex(revert_data)
 
 
+@pytest.mark.parametrize(
+    "revert_data,expected",
+    [
+        pytest.param("0x82b42900", "0x82b42900", id="custom_error"),
+        pytest.param("0x", "Transaction failed.", id="empty_data"),
+        pytest.param("no data", "Transaction failed.", id="no_data_text"),
+        pytest.param(None, "Transaction failed.", id="missing_data"),
+    ],
+)
+def test_get_virtual_machine_error_execution_reverted(eth_tester_provider, revert_data, expected):
+    exception = Web3ContractLogicError("execution reverted", revert_data)
+    # NOTE: `LocalProvider` overrides this method.
+    actual = Web3Provider.get_virtual_machine_error(eth_tester_provider, exception)
+    assert isinstance(actual, ContractLogicError)
+    assert actual.revert_message == expected
+
+
 def test_get_virtual_machine_error_revert_data_message(
     ethereum, error_contract, error_caller_contract, nested_error_txn
 ):

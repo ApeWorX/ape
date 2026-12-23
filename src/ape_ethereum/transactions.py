@@ -515,3 +515,11 @@ class SharedBlobReceipt(Receipt):
     """
     The blob-gas price, independent from regular gas price.
     """
+
+    @property
+    def total_fees_paid(self) -> int:
+        """
+        The execution gas fee plus the blob gas fee.
+        """
+        blob_fee = (self.blob_gas_used or 0) * (self.blob_gas_price or 0)
+        return super().total_fees_paid + blob_fee
