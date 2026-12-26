@@ -14,6 +14,7 @@ from ape.exceptions import ConfigError, ProjectError
 from ape.logging import LogLevel
 from ape.managers.project import MultiProject
 from ape.utils import create_tempdir
+from ape_pm.dependency import LocalDependency
 from ape_pm.project import (
     BrownieProject,
     FoundryProject,
@@ -996,6 +997,21 @@ class TestFoundryProject:
             },
         ]
         assert "forge-std=src/.cache/forge-std/local/src" in config.solidity["import_remapping"]
+
+    def test_extract_config_checked_out_submodule_using_contracts_folder(
+        self, make_foundry_project
+    ):
+        api = make_foundry_project({"openzeppelin-contracts": None})
+        lib_path = api.path / "lib" / "openzeppelin-contracts"
+        (lib_path / "contracts").mkdir()
+        (lib_path / "contracts" / "Token.sol").write_text("contract Token {}", encoding="utf8")
+
+        config = api.extract_config()
+        dependency = next(d for d in config.dependencies if d["name"] == "openzeppelin")
+        destination = api.path / "installed"
+        LocalDependency(**dependency).fetch(destination)
+
+        assert (destination / "contracts" / "Token.sol").is_file()
 
     def test_extract_config_pinned_submodule(
         self, make_foundry_project, write_git_index, mock_github, mock_git

@@ -213,7 +213,14 @@ class FoundryProject(ProjectAPI):
     def _get_lib_contracts_folder(self, lib_path: Path) -> str:
         lib_project = FoundryProject(path=lib_path)
         lib_data = lib_project._parse_foundry_toml() if lib_project.is_valid else {}
-        return lib_data.get("src", "src")
+        if src := lib_data.get("src"):
+            return src
+
+        # Like Foundry, fall back to `contracts` when there is no `src` folder.
+        elif not (lib_path / "src").is_dir() and (lib_path / "contracts").is_dir():
+            return "contracts"
+
+        return "src"
 
     def _parse_gitmodules(self) -> list[dict[str, str]]:
         submodules: list[dict[str, str]] = []
