@@ -229,7 +229,8 @@ class AccountAPI(BaseInterfaceModel, BaseAddress):
         elif gas_limit is None:
             raise TransactionError("`gas_limit` failed to get set in transaction preparation.")
 
-        total_fees = max_fee * gas_limit
+        # Same cap as the balance check: the most gas (and blob gas) the transaction can pay.
+        total_fees = txn.total_transfer_value - txn.value
 
         # Send the whole balance.
         if send_everything:

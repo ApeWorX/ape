@@ -327,7 +327,9 @@ def test_transfer_without_value_send_everything_false(sender, receiver):
         sender.transfer(receiver, send_everything=False)
 
 
-def test_transfer_without_value_send_everything_true_with_low_gas(sender, receiver):
+def test_transfer_without_value_send_everything_true_with_low_gas(
+    sender, receiver, eth_tester_provider
+):
     initial_receiver_balance = receiver.balance
     initial_sender_balance = sender.balance
 
@@ -340,8 +342,14 @@ def test_transfer_without_value_send_everything_true_with_low_gas(sender, receiv
     assert sender.balance == initial_sender_balance - total_spent
     assert receiver.balance == initial_receiver_balance + value_given
 
-    expected_err_regex = r"Sender does not have enough to cover transaction value and gas: \d*"
-    with pytest.raises(AccountsError, match=expected_err_regex):
+    # The next fee cap is larger than what remains. The balance check rejects it.
+    expected = (
+        rf"Transfer value meets or exceeds account balance for account '{sender.address}' .*"
+        rf"on chain '{eth_tester_provider.chain_id}' using provider '{eth_tester_provider.name}'\."
+        rf"\nAre you using the correct account / chain \/ provider combination\?"
+        rf"\n\(transfer_value=\d+, balance=\d+\)\."
+    )
+    with pytest.raises(AccountsError, match=expected):
         sender.transfer(receiver, send_everything=True)
 
 
@@ -387,6 +395,57 @@ def test_transfer_using_type_0(sender, receiver, convert):
     sender.transfer(receiver, "1 gwei", type=0)
     expected = initial_balance + convert("1 gwei", int)
     assert receiver.balance == expected
+
+
+@pytest.mark.parametrize("tx_type", (TransactionType.STATIC, TransactionType.DYNAMIC))
+def test_transfer_send_everything_reserves_fee_cap_once(sender, receiver, tx_type):
+    """send_everything subtracts the fee cap a single time."""
+    initial_sender_balance = sender.balance
+    initial_receiver_balance = receiver.balance
+    gas_limit = 21_000
+
+    receipt = sender.transfer(receiver, send_everything=True, type=tx_type, gas=gas_limit)
+
+    txn = receipt.transaction
+    fee_cap = txn.total_transfer_value - txn.value
+    if tx_type is TransactionType.STATIC:
+        assert fee_cap == gas_limit * txn.gas_price
+    else:
+        assert fee_cap == gas_limit * txn.max_fee
+
+    assert receipt.value == initial_sender_balance - fee_cap
+    assert receiver.balance == initial_receiver_balance + receipt.value
+    assert sender.balance == initial_sender_balance - receipt.value - receipt.total_fees_paid
+
+
+def test_send_everything_reserves_blob_fee_cap(sender, ethereum, mocker):
+    """Type 3 send_everything includes the blob fee cap. eth-tester cannot publish one."""
+    gas_limit = 21_000
+    max_fee = 100
+    max_fee_per_blob_gas = 9
+    blobs = [HexBytes(b"\x01" * 32), HexBytes(b"\x02" * 32), HexBytes(b"\x03" * 32)]
+    txn = ethereum.create_transaction(
+        type=TransactionType.SHARED_BLOB.value,
+        sender=sender.address,
+        receiver=sender.address,
+        gas_limit=gas_limit,
+        max_fee=max_fee,
+        max_priority_fee=0,
+        max_fee_per_blob_gas=max_fee_per_blob_gas,
+        blob_versioned_hashes=blobs,
+    )
+    captured = {}
+
+    def capture(signed):
+        captured["txn"] = signed
+        return signed
+
+    mocker.patch("ape_test.provider.LocalProvider.send_transaction", side_effect=capture)
+    balance = sender.balance
+    sender.call(txn, send_everything=True)
+
+    blob_cap = len(blobs) * 131_072 * max_fee_per_blob_gas
+    assert captured["txn"].value == balance - (gas_limit * max_fee + blob_cap)
 
 
 def test_transfer_value_of_0(sender, receiver):

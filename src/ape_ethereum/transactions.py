@@ -60,6 +60,10 @@ class TransactionType(Enum):
     SET_CODE = 4  # EIP-7702
 
 
+# EIP-4844 charges 2**17 blob gas for each blob versioned hash.
+_GAS_PER_BLOB = 131072
+
+
 class AccessList(BaseModel):
     address: AddressType
     storage_keys: list[HexBytes] = Field(default_factory=list, alias="storageKeys")
@@ -151,6 +155,11 @@ class StaticFeeTransaction(BaseTransaction):
         self.max_fee = (self.gas_limit or 0) * (self.gas_price or 0)
         return self
 
+    @property
+    def total_transfer_value(self) -> int:
+        """Value plus ``gas_limit * gas_price``, which can be set after ``max_fee`` was computed."""
+        return self.value + (self.gas_limit or 0) * (self.gas_price or 0)
+
 
 class AccessListTransaction(StaticFeeTransaction):
     """
@@ -184,6 +193,14 @@ class DynamicFeeTransaction(BaseTransaction):
     def check_type(cls, value):
         return value.value if isinstance(value, TransactionType) else value
 
+    @property
+    def total_transfer_value(self) -> int:
+        """Value plus ``gas_limit * max_fee``; ``max_fee`` is per gas."""
+        if self.max_fee is None:
+            raise TransactionError("`self.max_fee` must not be None.")
+
+        return self.value + (self.gas_limit or 0) * self.max_fee
+
 
 class SharedBlobTransaction(DynamicFeeTransaction):
     """
@@ -197,6 +214,12 @@ class SharedBlobTransaction(DynamicFeeTransaction):
     """
     Overridden because EIP-4844 states it cannot be nil.
     """
+
+    @property
+    def total_transfer_value(self) -> int:
+        """Execution-gas cap plus ``131072 * max_fee_per_blob_gas`` per blob hash."""
+        blob_fee_cap = len(self.blob_versioned_hashes) * _GAS_PER_BLOB * self.max_fee_per_blob_gas
+        return super().total_transfer_value + blob_fee_cap
 
 
 class Authorization(BaseModel):

@@ -12,6 +12,7 @@ from ape_ethereum.transactions import (
     AccessList,
     AccessListTransaction,
     DynamicFeeTransaction,
+    SharedBlobTransaction,
     StaticFeeTransaction,
     TransactionType,
 )
@@ -192,6 +193,81 @@ def test_type_3_transactions(ethereum, tx_kwargs):
 def test_type_4_transactions(ethereum, tx_kwargs):
     txn = ethereum.create_transaction(**tx_kwargs)
     assert txn.type == 4
+
+
+@pytest.mark.parametrize(
+    "tx_type", (TransactionType.STATIC.value, TransactionType.ACCESS_LIST.value)
+)
+def test_total_transfer_value_legacy_max_fee_is_already_total(ethereum, tx_type):
+    """Legacy and access-list max_fee is gas_limit * gas_price, so it is not multiplied again."""
+    gas_limit = 21_000
+    gas_price = 100
+    value = 5
+    txn = ethereum.create_transaction(
+        type=tx_type, gas_limit=gas_limit, gas_price=gas_price, value=value
+    )
+    assert isinstance(txn, StaticFeeTransaction)
+    assert txn.max_fee == gas_limit * gas_price
+    assert txn.total_transfer_value == value + txn.max_fee
+
+
+@pytest.mark.parametrize(
+    "tx_type", (TransactionType.STATIC.value, TransactionType.ACCESS_LIST.value)
+)
+def test_static_total_transfer_value_follows_gas_set_later(ethereum, tx_type):
+    """gas_price is filled in after init, so the cap has to follow it."""
+    gas_limit = 21_000
+    gas_price = 875_000_000
+    value = 7
+    txn = ethereum.create_transaction(type=tx_type, gas_limit=gas_limit, value=value)
+    assert isinstance(txn, StaticFeeTransaction)
+    assert txn.total_transfer_value == value
+
+    txn.gas_price = gas_price
+    assert txn.total_transfer_value == value + gas_limit * gas_price
+
+    txn.gas_limit = 30_000
+    assert txn.total_transfer_value == value + 30_000 * gas_price
+
+
+@pytest.mark.parametrize("tx_type", (TransactionType.DYNAMIC.value, TransactionType.SET_CODE.value))
+def test_total_transfer_value_dynamic_fee_multiplies_gas_limit(ethereum, tx_type):
+    """Type 2 and type 4 max_fee is maxFeePerGas, so the cap is gas_limit * max_fee."""
+    gas_limit = 50_000
+    max_fee = 500_000_000_000
+    value = 7
+    txn = ethereum.create_transaction(
+        type=tx_type,
+        gas_limit=gas_limit,
+        max_fee=max_fee,
+        max_priority_fee=0,
+        value=value,
+    )
+    assert isinstance(txn, DynamicFeeTransaction)
+    assert txn.max_fee == max_fee
+    assert txn.total_transfer_value == value + gas_limit * max_fee
+
+
+def test_total_transfer_value_shared_blob_includes_blob_cap(ethereum):
+    """Type 3 adds the blob cap on top of gas_limit * max_fee."""
+    gas_limit = 21_000
+    max_fee = 100
+    value = 5
+    max_fee_per_blob_gas = 9
+    blobs = [HexBytes(1), HexBytes(2), HexBytes(3)]
+    txn = ethereum.create_transaction(
+        type=TransactionType.SHARED_BLOB.value,
+        gas_limit=gas_limit,
+        max_fee=max_fee,
+        max_priority_fee=0,
+        value=value,
+        max_fee_per_blob_gas=max_fee_per_blob_gas,
+        blob_versioned_hashes=blobs,
+    )
+    assert isinstance(txn, SharedBlobTransaction)
+    assert txn.max_fee == max_fee
+    blob_cap = len(blobs) * 131_072 * max_fee_per_blob_gas
+    assert txn.total_transfer_value == value + gas_limit * max_fee + blob_cap
 
 
 @pytest.mark.parametrize(
