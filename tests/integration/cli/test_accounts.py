@@ -4,6 +4,7 @@ import re
 import pytest
 from eth_account import Account
 from eth_account.hdaccount import ETHEREUM_DEFAULT_PATH
+from eth_account.messages import encode_defunct
 
 from ape.logging import HIDDEN_MESSAGE
 from tests.conftest import GETH_URI, geth_process_test
@@ -181,6 +182,45 @@ def test_import_mnemonic_custom_hdpath(
     assert temp_account_mnemonic_custom_hdpath.address in result.output
     assert ALIAS in result.output
     assert temp_keyfile_path.is_file()
+
+
+@run_once
+def test_sign(ape_cli, runner, keyfile_account):
+    message = "hello ape"
+    result = runner.invoke(
+        ape_cli,
+        ("accounts", "sign", message, "--account", keyfile_account.alias),
+        input=f"y\n{PASSWORD}\nn\n",
+    )
+    assert result.exit_code == 0, result.output
+    signature = result.output.strip().splitlines()[-1]
+    assert re.fullmatch(r"0x[0-9a-f]{130}", signature)
+    assert (
+        Account.recover_message(encode_defunct(text=message), signature=signature)
+        == keyfile_account.address
+    )
+
+
+@run_once
+def test_sign_prompts_for_account(ape_cli, runner, accounts):
+    message = "0x1234"
+    result = runner.invoke(ape_cli, ("accounts", "sign", message), input="TEST::1\n")
+    assert result.exit_code == 0, result.output
+    assert "Select an account" in result.output
+    signature = result.output.strip().splitlines()[-1]
+    assert (
+        Account.recover_message(encode_defunct(text=message), signature=signature)
+        == accounts[1].address
+    )
+
+
+@run_once
+def test_sign_declined(ape_cli, runner, keyfile_account):
+    result = runner.invoke(
+        ape_cli, ("accounts", "sign", "hello ape", "--account", keyfile_account.alias), input="n\n"
+    )
+    assert_failure(result, "The message was not signed.")
+    assert "0x" not in result.output
 
 
 @run_once
