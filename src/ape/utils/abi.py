@@ -605,7 +605,7 @@ def encode_topics(abi: EventABI, topics: dict[str, Any] | None = None) -> list[H
                 adjusted_value = []
                 for addr in input_value:
                     if isinstance(addr, str):
-                        adjusted_value.append(convert(addr))
+                        adjusted_value.append(addr)
                     else:
                         from ape.types import AddressType
 
