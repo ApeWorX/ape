@@ -6,7 +6,11 @@ from ethpm_types import ContractType
 
 from ape.exceptions import APINotImplementedError
 from ape_ethereum.multicall import Call
-from ape_ethereum.multicall.constants import MULTICALL3_ADDRESS, MULTICALL3_CONTRACT_TYPE
+from ape_ethereum.multicall.constants import (
+    MULTICALL3_ADDRESS,
+    MULTICALL3_CODE,
+    MULTICALL3_CONTRACT_TYPE,
+)
 from ape_ethereum.multicall.exceptions import UnsupportedChainError
 
 RETURNDATA = HexBytes("0x4a821464")
@@ -54,6 +58,20 @@ def test_unsupported_chain(call_handler_with_struct_input, struct_input_for_call
     # The error points users at `inject()` for local and development networks.
     assert "multicall.BaseMulticall.inject()" in str(err.value)
     assert "local" in str(err.value)
+
+
+def test_custom_address(chain, owner, clean_contract_caches):
+    # Deploy with a raw transaction so Ape has no contract type cached for the address.
+    size = f"{len(MULTICALL3_CODE):04x}"
+    init_code = HexBytes(f"0x61{size}600e60003961{size}6000f3") + MULTICALL3_CODE
+    txn = chain.provider.network.ecosystem.create_transaction(data=init_code)
+    address = owner.call(txn).contract_address
+
+    call = Call(address=address)
+    assert call.contract.address == address
+
+    call.add(call.contract.aggregate3, [])
+    assert list(call()) == [[]]
 
 
 def test_aggregate3_input(
