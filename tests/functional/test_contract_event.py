@@ -1,3 +1,4 @@
+import threading
 import time
 from queue import Queue
 from typing import TYPE_CHECKING
@@ -355,6 +356,52 @@ def test_poll_logs_timeout(vyper_contract_instance, eth_tester_provider, owner, 
         time.sleep(1.5)
 
     assert "Timed out waiting for next block" in str(err.value)
+
+
+def _poll_logs_with_history(contract, owner, chain, history, live, **kwargs):
+    """
+    Emit ``history`` before polling starts and ``live`` once the poller is waiting,
+    then poll until the block of the live log.
+    """
+    for num in history:
+        contract.setNumber(num, sender=owner)
+
+    stop_block = chain.blocks.height + 1
+    timer = threading.Timer(1, contract.setNumber, args=(live,), kwargs={"sender": owner})
+    timer.start()
+    try:
+        poller = contract.NumberChange.poll_logs(
+            stop_block=stop_block, new_block_timeout=10, **kwargs
+        )
+        return [(log.block_number, log.newNum) for log in poller]
+    finally:
+        timer.join()
+
+
+def test_poll_logs_start_block_includes_head_block(chain, vyper_contract_instance, owner):
+    start_block = chain.blocks.height + 1
+    actual = _poll_logs_with_history(
+        vyper_contract_instance, owner, chain, (1, 2, 3), 4, start_block=start_block
+    )
+    # The last historical log is in the head block when polling starts.
+    expected = [(start_block + i, num) for i, num in enumerate((1, 2, 3, 4))]
+    assert actual == expected
+
+
+def test_poll_logs_start_block_with_topics(chain, vyper_contract_instance, owner):
+    start_block = chain.blocks.height + 1
+    actual = _poll_logs_with_history(
+        vyper_contract_instance, owner, chain, (1, 33, 7), 33, start_block=start_block, newNum=33
+    )
+    assert actual == [(start_block + 1, 33), (start_block + 3, 33)]
+
+
+def test_poll_logs_start_block_zero(chain, vyper_contract_instance, owner):
+    first_block = chain.blocks.height + 1
+    actual = _poll_logs_with_history(
+        vyper_contract_instance, owner, chain, (1, 2), 3, start_block=0
+    )
+    assert actual == [(first_block, 1), (first_block + 1, 2), (first_block + 2, 3)]
 
 
 def test_contract_two_events_with_same_name(
