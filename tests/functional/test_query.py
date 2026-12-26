@@ -1,9 +1,11 @@
+import re
 import time
 
 import pandas as pd
 import pytest
 
-from ape.api.query import validate_and_expand_columns
+from ape.api.query import BlockQuery, validate_and_expand_columns
+from ape.logging import LogLevel
 from ape.utils import DEFAULT_TEST_CHAIN_ID, BaseInterfaceModel
 
 
@@ -101,6 +103,27 @@ def test_specify_engine(chain, eth_tester_provider):
     actual = chain.blocks.query("*", engine_to_use="__default__")
     expected = offset + 3
     assert len(actual) == expected
+
+
+def test_query_logs_time_to_retrieve_results(chain, eth_tester_provider, ape_caplog, mocker):
+    def slow_blocks(query):
+        for _ in range(3):
+            time.sleep(0.02)
+            yield chain.blocks.head
+
+    engine = chain.query_manager.engines["__default__"]
+    mocker.patch.object(type(engine), "perform_query", side_effect=slow_blocks)
+    query = BlockQuery(columns=["number"], start_block=0, stop_block=2)
+
+    with ape_caplog.at_level(LogLevel.DEBUG):
+        result = chain.query_manager.query(query, engine_to_use="__default__")
+        assert not [m for m in ape_caplog.messages if "executed in" in m]
+        assert len(list(result)) == 3
+        message = next(m for m in ape_caplog.messages if "executed in" in m)
+
+    match = re.search(r"DefaultQueryProvider: BlockQuery executed in (\d+) ms", message)
+    assert match
+    assert 60 <= int(match.group(1)) < 5_000
 
 
 def test_find_creation_in_block_via_geth_nested(monkeypatch, owner):
