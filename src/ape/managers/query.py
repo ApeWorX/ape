@@ -98,6 +98,28 @@ class DefaultQueryProvider(QueryAPI):
         )
 
 
+def _log_execution_time(
+    result: Iterator, label: str, exec_time: int, est_time: int | None
+) -> Iterator:
+    # Engines return lazy iterators, so most of the work happens while iterating.
+    # Only count time spent in the engine, not in whatever consumes the results.
+    result = iter(result)
+    try:
+        while True:
+            start_time = time.perf_counter_ns()
+            try:
+                item = next(result)
+            except StopIteration:
+                return
+            finally:
+                exec_time += time.perf_counter_ns() - start_time
+
+            yield item
+
+    finally:
+        logger.debug(f"{label} executed in {exec_time // 1_000_000} ms (expected: {est_time} ms)")
+
+
 class QueryManager(ManagerAccessMixin):
     """
     A singleton that manages query engines and performs queries.
@@ -186,14 +208,13 @@ class QueryManager(ManagerAccessMixin):
         if sel_engine_name and query_type_name:
             logger.debug(f"{sel_engine_name}: {query_type_name}({query})")
 
-        start_time = time.time_ns()
+        start_time = time.perf_counter_ns()
         result = sel_engine.perform_query(query)
-        exec_time = (time.time_ns() - start_time) // 1000
+        setup_time = time.perf_counter_ns() - start_time
 
         if sel_engine_name and query_type_name:
-            logger.debug(
-                f"{sel_engine_name}: {query_type_name}"
-                f" executed in {exec_time} ms (expected: {est_time} ms)"
+            result = _log_execution_time(
+                result, f"{sel_engine_name}: {query_type_name}", setup_time, est_time
             )
 
         # Update any caches
