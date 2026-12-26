@@ -81,7 +81,7 @@ class BaseMulticall(ManagerAccessMixin):
         except ChainError:
             # else use our backend (with less methods)
             contract = self.chain_manager.contracts.instance_at(
-                MULTICALL3_ADDRESS,
+                self.address,
                 contract_type=ContractType.model_validate(MULTICALL3_CONTRACT_TYPE),
             )
 
