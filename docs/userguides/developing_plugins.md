@@ -147,6 +147,42 @@ def my_cmd(alias):
     click.echo(f"{alias} is an existing account!")
 ```
 
+## Providers
+
+A provider plugin connects Ape to a node or an RPC service.
+For Ethereum-based networks, subclass `Web3Provider` from `ape_ethereum.provider`, which already implements most of `ProviderAPI` on top of `web3.py`.
+Register the provider for each ecosystem and network it supports with the `ProviderPlugin` hook, as shown in [Registering API Classes](#registering-api-classes).
+
+### Rate-limit retries
+
+Ape retries requests that a node or RPC service rejects with HTTP `429` (rate-limited) or `503` (temporarily unavailable).
+See [Rate Limits and Retries](networks.md#rate-limits-and-retries) for the user-facing settings.
+
+To ship defaults that suit your service, declare a `retry: RetrySettings` field on your plugin's config class.
+No other code is required: `Web3Provider` reads it from the provider's config, and users can still override individual values in their `ape-config.yaml` or with `provider_settings`.
+
+```python
+from ape.api import PluginConfig
+from ape.utils import RetrySettings
+
+
+class MyProviderConfig(PluginConfig):
+    retry: RetrySettings = RetrySettings(max_retries=5, min_retry_delay=500)
+```
+
+If the defaults depend on other settings, such as a service plan, define a `get_retry_settings()` method on the config class instead.
+It must return the `RetrySettings` to use, for example a preset chosen by another config field, with any explicitly configured `retry` values applied on top.
+
+If your provider builds its own `web3.py` instance, for example to pass a custom `requests` session, use `ape_ethereum.retry.RetryingHTTPProvider` as its HTTP provider so direct `provider.web3.eth.*` calls and batch requests are retried the same way:
+
+```python
+from ape_ethereum.retry import RetryingHTTPProvider
+
+self._web3 = Web3(RetryingHTTPProvider(uri, session=session, retry_settings=self.retry_settings))
+```
+
+To apply the same retry logic elsewhere, such as when opening a websocket connection, call `self.retry_settings.call(func)` or `ape.utils.request_with_retry()`.
+
 ## Using Plugins
 
 Once you have finished implementing and registering your API classes, they will now be part of `ape`. For example,

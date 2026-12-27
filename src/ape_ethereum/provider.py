@@ -17,7 +17,7 @@ from eth_pydantic_types import HexBytes
 from eth_typing import HexStr
 from eth_utils import add_0x_prefix, is_0x_prefixed, is_hex, to_hex
 from evmchains import PUBLIC_CHAIN_META, get_random_rpc
-from pydantic import Field, PrivateAttr
+from pydantic import Field, PrivateAttr, ValidationError
 from pydantic.dataclasses import dataclass
 from requests import HTTPError
 from web3 import HTTPProvider, IPCProvider, Web3
@@ -75,8 +75,15 @@ from ape.types.gas import AutoGasLimit
 from ape.types.trace import SourceTraceback
 from ape.utils.basemodel import ManagerAccessMixin
 from ape.utils.misc import DEFAULT_MAX_RETRIES_TX, gas_estimation_error_message, to_int
-from ape.utils.rpc import request_with_retry
+from ape.utils.rpc import RetrySettings, request_with_retry
 from ape_ethereum._print import CONSOLE_ADDRESS, console_contract
+from ape_ethereum.retry import (
+    RAW_TRANSACTION_METHOD,
+    RetryingHTTPProvider,
+    count_http_sends,
+    is_already_known_error,
+    raw_transaction_hash,
+)
 from ape_ethereum.trace import CallTrace, TraceApproach, TransactionTrace
 from ape_ethereum.transactions import AccessList, AccessListTransaction, TransactionStatusEnum
 from ape_ethereum.utils import get_contract_logic_error
@@ -143,6 +150,7 @@ class Web3Provider(ProviderAPI, ABC):
     """
 
     _web3: Web3 | None = None
+    _retry_settings: RetrySettings | None = None
     _client_version: str | None = None
     _revert_errors: tuple[type[Exception], ...] = (Web3ContractLogicError,)
     """
@@ -204,6 +212,55 @@ class Web3Provider(ProviderAPI, ABC):
             return web3
 
         raise ProviderNotConnectedError()
+
+    @property
+    def retry_settings(self) -> RetrySettings:
+        """
+        Retry settings for rate-limited (HTTP 429) or unavailable (HTTP 503) requests.
+
+        Taken from the plugin config's ``get_retry_settings()`` if defined, else its
+        ``retry`` field, else the defaults.
+        """
+        if (cached := self._retry_settings) is None:
+            cached = self._load_retry_settings()
+            self._retry_settings = cached
+
+        return cached
+
+    def _load_retry_settings(self) -> RetrySettings:
+        try:
+            settings = self.settings
+        except Exception:  # noqa: BLE001
+            # Provider has no config (or none that can be loaded).
+            return RetrySettings()
+
+        # Plugins whose defaults depend on other config (such as a plan preset)
+        # can compute the settings themselves.
+        if callable(get_settings := getattr(settings, "get_retry_settings", None)):
+            value = get_settings()
+            if isinstance(value, RetrySettings):
+                return value
+
+            try:
+                return RetrySettings.model_validate(value)
+            except ValidationError as err:
+                raise ConfigError(
+                    f"Invalid retry settings for provider '{self.name}': {err}"
+                ) from err
+
+        value = getattr(settings, "retry", None)
+        if value is None:
+            return RetrySettings()
+
+        elif isinstance(value, RetrySettings):
+            return value
+
+        try:
+            return RetrySettings.model_validate(value)
+        except ValidationError as err:
+            raise ConfigError(
+                f"Invalid 'retry' settings for provider '{self.name}': {err}"
+            ) from err
 
     @property
     def _network_config(self) -> dict:
@@ -1373,7 +1430,34 @@ class Web3Provider(ProviderAPI, ABC):
             raise self.get_virtual_machine_error(err, contract_address=address) from err
 
     def _make_request_with_retry(self, rpc: str, parameters: Iterable | None = None) -> Any:
-        return request_with_retry(lambda: self._make_request(rpc, parameters=parameters))
+        # NOTE: Rate-limits that the web3 HTTP provider already retried surface as
+        #   a `RateLimitRetryError`, which is not retried again here.
+        if rpc != RAW_TRANSACTION_METHOD:
+            return request_with_retry(
+                lambda: self._make_request(rpc, parameters=parameters),
+                settings=self.retry_settings,
+            )
+
+        params = list(parameters or [])
+        sends = 0
+
+        def make_request() -> Any:
+            nonlocal sends
+            sends += 1
+            # Also count re-sends made by web3.py's own HTTP retry within one attempt.
+            with count_http_sends(self.web3.provider) as http_sends:
+                try:
+                    return self._make_request(rpc, parameters=params)
+                except ProviderError as err:
+                    # An earlier attempt may have reached the node, so a retried raw send
+                    # that fails with "already known" counts as success.
+                    retried = sends > 1 or http_sends.count > 1
+                    if retried and params and is_already_known_error(err):
+                        return raw_transaction_hash(params[0])
+
+                    raise
+
+        return request_with_retry(make_request, settings=self.retry_settings)
 
     def _make_request(self, rpc: str, parameters: Iterable | None = None) -> Any:
         parameters = parameters or []
@@ -1385,7 +1469,9 @@ class Web3Provider(ProviderAPI, ABC):
                     f"RPC method '{rpc}' is not implemented by this node instance."
                 )
 
-            elif err.response.status_code == 429:
+            elif err.response is not None and (
+                err.response.status_code in self.retry_settings.retry_status_codes
+            ):
                 raise  # Raise as-is so rate-limit handling picks it up.
 
             elif json_data := err.response.json():
@@ -1750,6 +1836,7 @@ class EthereumNodeProvider(Web3Provider, ABC):
     def _set_web3(self):
         # Clear cached version when connecting to another URI.
         self._client_version = None
+        self._retry_settings = None
         headers = self.network_manager.get_request_headers(
             self.network.ecosystem.name, self.network.name, self.name
         )
@@ -1758,6 +1845,7 @@ class EthereumNodeProvider(Web3Provider, ABC):
             ipc_path=self.ipc_path,
             ws_uri=self.ws_uri,
             request_kwargs={"headers": headers},
+            retry_settings=self.retry_settings,
         )
 
     def _complete_connect(self):
@@ -1804,6 +1892,7 @@ class EthereumNodeProvider(Web3Provider, ABC):
     def disconnect(self):
         self._call_trace_approach = None
         self._web3 = None
+        self._retry_settings = None
         self._client_version = None
 
     def _log_connection(self, client_name: str):
@@ -1874,6 +1963,7 @@ def _create_web3(
     ipc_path: Path | None = None,
     ws_uri: str | None = None,
     request_kwargs: dict | None = None,
+    retry_settings: RetrySettings | None = None,
 ):
     # NOTE: This list is ordered by try-attempt.
     # Try ENV, then IPC, and then HTTP last.
@@ -1885,7 +1975,11 @@ def _create_web3(
         if "timeout" not in request_kwargs:
             request_kwargs["timeout"] = 30 * 60
 
-        providers.append(lambda: HTTPProvider(endpoint_uri=http, request_kwargs=request_kwargs))
+        providers.append(
+            lambda: RetryingHTTPProvider(
+                endpoint_uri=http, request_kwargs=request_kwargs, retry_settings=retry_settings
+            )
+        )
     if ws := ws_uri:
         if LegacyWebSocketProvider is None:
             # No sync websocket provider on web3.py v8: rather than hand the sync

@@ -1,12 +1,16 @@
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from io import BytesIO
 from random import randint
+from typing import Any, TypeVar
 
 import requests
+from pydantic import BaseModel, ConfigDict, Field
 from requests.models import CaseInsensitiveDict
 
-from ape.exceptions import ProviderError, ProviderNotConnectedError
+from ape.exceptions import ProviderNotConnectedError, RateLimitRetryError
 from ape.logging import logger
 from ape.utils.misc import __version__, _python_version
 
@@ -97,23 +101,178 @@ class RPCHeaders(CaseInsensitiveDict):
             super().__setitem__(key, f"{existing_user_agent} {new_user_agent}")
 
 
+T = TypeVar("T")
+
+DEFAULT_RETRY_STATUS_CODES: tuple[int, ...] = (429, 503)
+
+
+class RetrySettings(BaseModel):
+    """
+    Rate-limit retry settings (HTTP 429/503). All delays are in milliseconds.
+
+    Provider plugins can supply defaults with a ``retry`` field on their config class.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    min_retry_delay: int = Field(default=1_000, ge=0)
+    """
+    The amount of milliseconds to wait before the first retry.
+    """
+
+    retry_backoff_factor: float = Field(default=2, ge=1)
+    """
+    The multiplier applied to the retry delay after each failed attempt.
+    """
+
+    max_retry_delay: int = Field(default=30_000, ge=0)
+    """
+    The maximum length of a single retry delay; also caps ``Retry-After``.
+    """
+
+    max_retries: int = Field(default=10, ge=0)
+    """
+    The maximum number of times to retry a request (not counting the first attempt).
+    Use ``0`` to disable retrying.
+    """
+
+    retry_jitter: int = Field(default=250, ge=0)
+    """
+    A random number of milliseconds up to this limit is added to each retry delay.
+    """
+
+    retry_status_codes: list[int] = Field(default_factory=lambda: list(DEFAULT_RETRY_STATUS_CODES))
+    """
+    The HTTP status codes that trigger a retry.
+    """
+
+    respect_retry_after: bool = True
+    """
+    Honor the ``Retry-After`` response header (capped by ``max_retry_delay``).
+    """
+
+    def get_delay(self, attempt: int, retry_after: float | None = None) -> float:
+        """Seconds to wait before retry ``attempt`` (starting at 0)."""
+        delay = min(self.max_retry_delay, self.min_retry_delay * self.retry_backoff_factor**attempt)
+        if retry_after is not None and self.respect_retry_after:
+            delay = min(self.max_retry_delay, max(delay, retry_after * 1_000))
+
+        return (delay + randint(0, self.retry_jitter)) / 1000
+
+    def is_retryable(self, err: Exception) -> bool:
+        status_code, _ = get_error_response_info(err)
+        return status_code is not None and status_code in self.retry_status_codes
+
+    def call(
+        self,
+        func: Callable[[], T],
+        description: str = "Request",
+        is_rate_limit: Callable[[Exception], bool] | None = None,
+    ) -> T:
+        """
+        Call ``func``, retrying rate-limit errors with exponential backoff and jitter.
+        Raises :class:`~ape.exceptions.RateLimitRetryError` when retries run out.
+        """
+        checker = is_rate_limit or self.is_retryable
+        attempt = 0
+        while True:
+            try:
+                return func()
+            except Exception as err:
+                if not checker(err):
+                    # It was not a rate limit error. Raise whatever exception it is.
+                    raise
+
+                if attempt >= self.max_retries:
+                    raise RateLimitRetryError(
+                        f"{description} was rate-limited and still failed after "
+                        f"{self.max_retries} retries: {err}"
+                    ) from err
+
+                _, headers = get_error_response_info(err)
+                delay = self.get_delay(attempt, parse_retry_after(headers))
+                logger.warning(
+                    f"{description} was rate-limited. Backing-off {delay:.2f}s and then "
+                    f"retrying (retry {attempt + 1}/{self.max_retries})..."
+                )
+                time.sleep(delay)
+                attempt += 1
+
+
+def parse_retry_after(headers: Mapping[str, Any] | None) -> float | None:
+    """The ``Retry-After`` wait in seconds (delta-seconds or HTTP-date), or ``None``."""
+    if not headers:
+        return None
+
+    value = None
+    for key, val in headers.items():
+        if str(key).lower() == "retry-after":
+            value = val
+            break
+
+    if value is None:
+        return None
+
+    value = str(value).strip()
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+
+    return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+
+
+def get_error_response_info(err: Exception) -> tuple[int | None, Mapping[str, Any] | None]:
+    """
+    The HTTP status code and headers of an error, if any.
+    Handles ``requests.HTTPError`` and websocket handshake rejections from
+    ``websockets`` and ``websocket-client``.
+    """
+    # requests.HTTPError and websockets.exceptions.InvalidStatus.
+    if (response := getattr(err, "response", None)) is not None:
+        status = getattr(response, "status_code", None)
+        headers = getattr(response, "headers", None)
+        if isinstance(status, int):
+            return status, headers
+
+    # websockets.exceptions.InvalidStatusCode (legacy) and websocket-client.
+    status = getattr(err, "status_code", None)
+    if isinstance(status, int):
+        headers = getattr(err, "headers", None) or getattr(err, "resp_headers", None)
+        return status, headers
+
+    return None, None
+
+
 def request_with_retry(
-    func: Callable,
+    func: Callable[[], T],
     min_retry_delay: int = 1_000,
-    retry_backoff_factor: int = 2,
+    retry_backoff_factor: float = 2,
     max_retry_delay: int = 30_000,
     max_retries: int = 10,
     retry_jitter: int = 250,
     is_rate_limit: Callable[[Exception], bool] | None = None,
-):
+    retry_status_codes: Iterable[int] | None = None,
+    respect_retry_after: bool = True,
+    settings: RetrySettings | None = None,
+) -> T:
     """
-    Make a request with 429/rate-limit retry logic.
+    Make a request with 429/503 rate-limit retry logic: exponential backoff
+    with jitter, honoring the ``Retry-After`` response header.
 
     Args:
         func (Callable): The function to run with rate-limit handling logic.
         min_retry_delay (int): The amount of milliseconds to wait before
           retrying the request. Defaults to ``1_000`` (one second).
-        retry_backoff_factor (int): The multiplier applied to the retry delay
+        retry_backoff_factor (float): The multiplier applied to the retry delay
           after each failed attempt. Defaults to ``2``.
         max_retry_delay (int): The maximum length of the retry delay.
           Defaults to ``30_000`` (30 seconds).
@@ -122,33 +281,33 @@ def request_with_retry(
         retry_jitter (int): A random number of milliseconds up to this limit
           is added to each retry delay. Defaults to ``250`` milliseconds.
         is_rate_limit (Callable[[Exception], bool] | None): A custom handler
-          for detecting rate-limits. Defaults to checking for a 429 status
-          code on an HTTPError.
+          for detecting rate-limits. Defaults to checking the response status
+          code against ``retry_status_codes``.
+        retry_status_codes (Iterable[int] | None): The HTTP status codes to
+          retry. Defaults to ``429`` and ``503``.
+        respect_retry_after (bool): Honor the ``Retry-After`` header, capped
+          by ``max_retry_delay``. Defaults to ``True``.
+        settings (:class:`~ape.utils.rpc.RetrySettings` | None): Provide all of the
+          retry settings in one object. When given, it replaces the individual
+          settings above.
+
+    Raises:
+        :class:`~ape.exceptions.RateLimitRetryError`: When still rate-limited
+          after ``max_retries`` retries.
     """
-    if not is_rate_limit:
-        # Use default checker.
-        def checker(err: Exception) -> bool:
-            return isinstance(err, requests.HTTPError) and err.response.status_code == 429
+    if settings is None:
+        settings = RetrySettings(
+            min_retry_delay=min_retry_delay,
+            retry_backoff_factor=retry_backoff_factor,
+            max_retry_delay=max_retry_delay,
+            max_retries=max_retries,
+            retry_jitter=retry_jitter,
+            retry_status_codes=(
+                list(retry_status_codes)
+                if retry_status_codes is not None
+                else list(DEFAULT_RETRY_STATUS_CODES)
+            ),
+            respect_retry_after=respect_retry_after,
+        )
 
-        is_rate_limit = checker
-
-    for attempt in range(max_retries):
-        try:
-            return func()
-        except Exception as err:
-            if not is_rate_limit(err):
-                # It was not a rate limit error. Raise whatever exception it is.
-                raise
-
-            else:
-                # We were rate-limited. Invoke retry/backoff logic.
-                logger.warning("Request was rate-limited. Backing-off and then retrying...")
-                retry_interval = min(
-                    max_retry_delay, min_retry_delay * retry_backoff_factor**attempt
-                )
-                delay = retry_interval + randint(0, retry_jitter)
-                time.sleep(delay / 1000)
-                continue
-
-    # If we get here, we over-waited. Raise custom exception.
-    raise ProviderError(f"Rate limit retry-mechanism exceeded after '{max_retries}' attempts.")
+    return settings.call(func, is_rate_limit=is_rate_limit)
