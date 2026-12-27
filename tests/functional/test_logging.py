@@ -1,9 +1,11 @@
+import logging
+
 import click
 import pytest
 from click.testing import CliRunner
 
 from ape.cli import ape_cli_context
-from ape.logging import LogLevel, logger, sanitize_url, silenced
+from ape.logging import ApeColorFormatter, LogLevel, logger, sanitize_url, silenced
 
 
 @pytest.fixture
@@ -188,3 +190,26 @@ def test_silenced(ape_caplog):
     unexpected = f"{magic[0]} {magic[1]}"
     method_to_silence(*magic)
     assert unexpected not in ape_caplog.head
+
+
+@pytest.mark.parametrize("tty", [True, False])
+def test_cli_formatting_preserves_record_for_other_handlers(monkeypatch, tty):
+    monkeypatch.setattr("ape.logging._isatty", lambda stream: tty)
+    record = logging.getLogger("ape").makeRecord(
+        "ape",
+        logging.INFO,
+        "ape-demo/plugin.py",
+        1,
+        "Indexed %s",
+        ("Transfer",),
+        None,
+        extra={"plugin": "demo"},
+    )
+
+    output = ApeColorFormatter("%(levelname)s%(plugin)s: %(message)s").format(record)
+
+    assert click.unstyle(output) == "INFO (ape-demo): Indexed Transfer"
+    assert ("\x1b[" in output) is tty
+    other = logging.Formatter("%(levelname)s %(plugin)s %(message)s")
+    assert other.format(record) == "INFO demo Indexed Transfer"
+    assert not hasattr(record, "levelname_semicolon_padded")
