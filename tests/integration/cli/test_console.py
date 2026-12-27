@@ -259,7 +259,9 @@ def test_uncaught_txn_err(integ_project, console_runner):
     cmd_str = "\n".join(cmd_ls)
     console_runner.project = integ_project
     result = console_runner.invoke(input=f"{cmd_str}\n")
-    assert "ERROR:    (ContractLogicError) Transaction failed." in result.output
+    error = "ERROR:    (ContractLogicError) Transaction failed."
+    assert error in result.stderr
+    assert error not in result.stdout
 
 
 def test_console_none_network(integ_project, ape_cli, runner):

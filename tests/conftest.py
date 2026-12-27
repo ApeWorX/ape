@@ -582,8 +582,16 @@ class SubprocessResult:
         return self._completed_process.returncode
 
     @property
+    def stdout(self) -> str:
+        return self._completed_process.stdout
+
+    @property
+    def stderr(self) -> str:
+        return self._completed_process.stderr
+
+    @property
     def output(self) -> str:
-        return self._completed_process.stdout or self._completed_process.stderr
+        return self.stdout or self.stderr
 
 
 CUSTOM_NETWORK_0 = "apenet"

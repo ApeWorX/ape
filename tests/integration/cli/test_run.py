@@ -170,10 +170,12 @@ def test_try_run_script_missing_cli_decorator(scripts_runner, integ_project):
 def test_uncaught_tx_err(scripts_runner, integ_project):
     scripts_runner.project = integ_project
     result = scripts_runner.invoke("txerr")
-    assert '/scripts/txerr.py", line 12, in main' in result.output
-    assert "contract.setNumber(5, sender=account)" in result.output
-    assert "ERROR" in result.output
-    assert "(ContractLogicError) Transaction failed." in result.output
+    assert '/scripts/txerr.py"' in result.stdout.replace("\\", "/")
+    assert "line 12, in main" in result.stdout
+    assert "contract.setNumber(5, sender=account)" in result.stdout
+    error = "ERROR:    (ContractLogicError) Transaction failed."
+    assert error in result.stderr
+    assert error not in result.stdout
 
 
 @skip_projects_except("script")

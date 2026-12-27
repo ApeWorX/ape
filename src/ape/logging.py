@@ -108,11 +108,7 @@ class ClickHandler(logging.Handler):
             for handler in self.handlers:
                 msg = handler(msg)
 
-            level = record.levelname.lower()
-            if self.echo_kwargs.get(level):
-                click.echo(msg, **self.echo_kwargs[level])
-            else:
-                click.echo(msg)
+            click.echo(msg, **self.echo_kwargs.get(record.levelno, {}))
         except Exception:  # noqa: BLE001
             self.handleError(record)
 

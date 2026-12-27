@@ -54,6 +54,24 @@ def test_warning(simple_runner):
     assert "this is a test" in result.output
 
 
+def test_diagnostics_go_to_stderr():
+    @click.command()
+    def cmd():
+        with logger.at_level(LogLevel.INFO):
+            logger.info("result")
+            logger.warning("a warning")
+            logger.error("an error")
+
+    result = CliRunner(mix_stderr=False).invoke(cmd)
+    assert result.exit_code == 0
+    assert "result" in result.stdout
+    assert "a warning" not in result.stdout
+    assert "an error" not in result.stdout
+    assert "a warning" in result.stderr
+    assert "an error" in result.stderr
+    assert "result" not in result.stderr
+
+
 def test_warning_level_higher(simple_runner):
     @group_for_testing.command()
     @ape_cli_context()
