@@ -148,7 +148,7 @@ MULTICALL3_CODE = HexBytes(
 )
 
 AGGREGATE3VALUE_METHOD = {
-    "name": "aggregate3value",
+    "name": "aggregate3Value",
     "type": "function",
     "stateMutability": "payable",
     "inputs": [
