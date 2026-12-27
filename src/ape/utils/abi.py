@@ -354,9 +354,8 @@ def create_struct(name: str, types: Sequence[ABIType], output_values: Sequence) 
         if isinstance(key, str):
             setattr(struct, key, value)
         else:
-            struct_values = tuple(getattr(struct, field) for field in struct.__dataclass_fields__)
-            field_to_set = struct_values[key]
-            setattr(struct, field_to_set, value)
+            fields = tuple(struct.__dataclass_fields__)
+            setattr(struct, fields[key], value)
 
     def contains(struct, key):
         return key in struct.__dataclass_fields__
