@@ -4,6 +4,7 @@ import sys
 import traceback
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from copy import copy
 from enum import IntEnum
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, ClassVar
@@ -75,6 +76,8 @@ class ApeColorFormatter(logging.Formatter):
         super().__init__(fmt=fmt)
 
     def format(self, record):
+        # Other handlers receive the same record and need the original fields.
+        record = copy(record)
         record.levelname_semicolon_padded = f"{record.levelname}:".ljust(8)
         if _isatty(sys.stdout) and _isatty(sys.stderr):
             # Only color log messages when sys.stdout and sys.stderr are sent to the terminal.
