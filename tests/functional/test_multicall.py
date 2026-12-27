@@ -5,8 +5,13 @@ from eth_pydantic_types import HexBytes
 from ethpm_types import ContractType
 
 from ape.exceptions import APINotImplementedError
+from ape_ethereum import multicall
 from ape_ethereum.multicall import Call
-from ape_ethereum.multicall.constants import MULTICALL3_ADDRESS, MULTICALL3_CONTRACT_TYPE
+from ape_ethereum.multicall.constants import (
+    MULTICALL3_ADDRESS,
+    MULTICALL3_CODE,
+    MULTICALL3_CONTRACT_TYPE,
+)
 from ape_ethereum.multicall.exceptions import UnsupportedChainError
 
 RETURNDATA = HexBytes("0x4a821464")
@@ -115,3 +120,20 @@ def test_add_overloaded_records_the_encoded_overload(chain, eth_tester_provider)
     ecosystem = eth_tester_provider.network.ecosystem
     assert call.abis[0].inputs[0].canonical_type == "bytes[]"
     assert call.calls[0]["callData"][:4] == ecosystem.get_method_selector(call.abis[0])
+
+
+def test_transaction_with_value(owner, contract_with_call_depth):
+    # The test provider can't `inject()` Multicall3, so deploy the bundled bytecode.
+    size = f"{len(MULTICALL3_CODE):04x}"
+    init_code = f"0x61{size}600e60003961{size}6000f3{MULTICALL3_CODE.hex()}"
+    contract_type = ContractType.model_validate(
+        {**MULTICALL3_CONTRACT_TYPE, "deploymentBytecode": {"bytecode": init_code}}
+    )
+    multicall3 = owner.deploy(contract_type)
+
+    txn = multicall.Transaction(address=multicall3.address)
+    txn.add(contract_with_call_depth.callCallMe, value=1)
+    txn.add(contract_with_call_depth.callCallMe, value=2)
+    txn(sender=owner, value=3)
+
+    assert contract_with_call_depth.balance == 3
