@@ -121,10 +121,41 @@ class TestStruct:
             "MyStruct", (ABIType(name="proptest", type="string"),), ("output_value_0",)
         )
 
+    @pytest.fixture
+    def two_field_struct(self):
+        types = (ABIType(name="amount", type="uint256"), ABIType(name="label", type="string"))
+        return create_struct("TwoFields", types, (2, "hello"))
+
     def test_get_and_set_item(self, struct):
         assert struct["proptest"] == "output_value_0"
         struct["proptest"] = "something else"
         assert struct["proptest"] == "something else"
+
+    @pytest.mark.parametrize(
+        "index,name,value",
+        [(0, "amount", 5), (1, "label", "bye"), (-1, "label", "bye"), (-2, "amount", 5)],
+    )
+    def test_set_item_by_index(self, two_field_struct, index, name, value):
+        expected = {"amount": 2, "label": "hello", name: value}
+        two_field_struct[index] = value
+        assert two_field_struct[index] == value
+        # Show no other attribute was created, such as one named after the old value.
+        assert vars(two_field_struct) == expected
+
+    @pytest.mark.parametrize("index", (2, -3))
+    def test_set_item_index_out_of_range(self, two_field_struct, index):
+        with pytest.raises(IndexError):
+            _ = two_field_struct[index]
+        with pytest.raises(IndexError):
+            two_field_struct[index] = "value"
+
+    def test_set_item_by_index_nested(self, two_field_struct):
+        types = (ABIType(name="inner", type="tuple"),)
+        outer = create_struct("Outer", types, (two_field_struct,))
+        outer[0][1] = "bye"
+        assert outer.inner.label == "bye"
+        outer[0] = (3, "new")
+        assert outer.inner == (3, "new")
 
     def test_is_equal(self, struct):
         # Show struct equality works when props are the same.
