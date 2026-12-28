@@ -189,7 +189,14 @@ class StructParser:
 
         elif isinstance(values, (list, tuple)) and is_named_tuple(_types, values):
             # Handle tuples. NOTE: unnamed output structs appear as tuples with named members
-            return create_struct(self.default_name, _types, values)
+            # Any structs (or arrays of structs) among the members still need decoding.
+            members = [
+                self._decode([t], [v])
+                if v and t.components and all(c.name for c in t.components)
+                else v
+                for t, v in zip(_types, values, strict=True)
+            ]
+            return create_struct(self.default_name, _types, members)
 
         return_values: list = []
         has_array_return = _is_array_return(_types)

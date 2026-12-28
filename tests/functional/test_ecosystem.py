@@ -3,6 +3,7 @@ import re
 from typing import Any, ClassVar, cast
 
 import pytest
+from eth_abi import encode
 from eth_pydantic_types import HexBytes, HexBytes32
 from eth_typing import HexAddress, HexStr
 from eth_utils import encode_hex, keccak
@@ -890,6 +891,36 @@ def test_decode_returndata_list_with_1_struct(ethereum):
     assert actual[0][0].b == HexBytes(
         "0xfd91dc47b758f65fd0f6fe511566770c0ae3f94ff9999ceb23bfec3ac9fdc168"
     )
+
+
+def test_decode_returndata_named_outputs_with_structs(ethereum):
+    """
+    Tests a condition where a struct next to other named outputs
+    would be left as a raw tuple instead of the Struct class.
+    """
+    components = [ABIType(name="a", type="address"), ABIType(name="b", type="uint256")]
+    abi = make_method_abi(
+        "getInfo",
+        outputs=[
+            ABIType(name="item", type="tuple", components=components),
+            ABIType(name="entries", type="tuple[]", components=components),
+            ABIType(name="empty", type="tuple[]", components=components),
+            ABIType(name="total", type="uint256"),
+        ],
+    )
+    address = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
+    raw_data = encode(
+        [o.canonical_type for o in abi.outputs], [(address, 1), [(address, 2)], [], 3]
+    )
+    actual = ethereum.decode_returndata(abi, raw_data)[0]
+    assert actual.item.a == address
+    assert actual.item.b == 1
+    assert [i.b for i in actual.entries] == [2]
+    assert len(actual.empty) == 0
+    assert actual.total == 3
+
+    # No data still decodes to zeroes.
+    assert ethereum.decode_returndata(abi, b"")[0].total == 0
 
 
 def test_decode_returndata_returns_str_comparable_ints(ethereum):
