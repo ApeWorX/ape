@@ -50,6 +50,25 @@ def test_signature_from_rsv_and_vrs(signature):
     assert bytes(signature) == rsv
 
 
+def test_convert_message_signature_to_bytes(convert):
+    # Short components need padding even if the signature is iterable as (v, r, s).
+    signature = MessageSignature(v=27, r=b"\x01", s=b"\x02")
+    expected = (1).to_bytes(32, "big") + (2).to_bytes(32, "big") + b"\x1b"
+    assert convert(signature, bytes) == expected
+
+
+def test_message_signature_as_calldata(contract_instance, owner, signature):
+    method = contract_instance.functionWithCalldata
+    receipt = method(signature, sender=owner)
+    assert not receipt.failed
+    _, arguments = method.decode_input(receipt.data)
+    assert arguments["data"] == signature.encode_rsv()
+
+    # A caller can still choose VRS explicitly.
+    _, arguments = method.decode_input(method.encode_input(signature.encode_vrs()))
+    assert arguments["data"] == signature.encode_vrs()
+
+
 def test_signable_message_module(signable_message):
     """
     At the time of writing this, SignableMessage is a borrowed
