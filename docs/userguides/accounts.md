@@ -295,6 +295,10 @@ account = accounts.load("<ALIAS>")
 signature = account.sign_message("Hello Apes!")
 ```
 
+You can pass a `MessageSignature` directly to a contract method that takes a `bytes` argument.
+Ape passes the 65 bytes returned by `bytes(signature)` in RSV order (32 bytes for `r`, 32 for `s`, then 1 for `v`).
+If the contract expects `v` first, pass `signature.encode_vrs()` instead.
+
 ### EIP-712
 
 Some account plugins are able to sign EIP-712 structured message types by utilizing the `eip712` package.

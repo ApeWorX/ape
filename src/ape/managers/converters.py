@@ -20,6 +20,7 @@ from ape.api.transactions import TransactionAPI
 from ape.exceptions import ConversionError
 from ape.logging import logger
 from ape.types.address import AddressType
+from ape.types.signatures import MessageSignature
 from ape.utils.misc import log_instead_of_fail
 
 from .base import BaseManager
@@ -66,6 +67,14 @@ class HexIntConverter(ConverterAPI):
 
     def convert(self, value: Any) -> int:
         return to_int(HexBytes(value))
+
+
+class MessageSignatureConverter(ConverterAPI):
+    def is_convertible(self, value: Any) -> bool:
+        return isinstance(value, MessageSignature)
+
+    def convert(self, value: MessageSignature) -> bytes:
+        return bytes(value)
 
 
 class HexIterableConverter(ConverterAPI):
@@ -283,6 +292,8 @@ class ConversionManager(BaseManager):
             ],
             bytes: [
                 HexConverter(),
+                # Signatures iterate as (v, r, s), but their bytes encoding is RSV.
+                MessageSignatureConverter(),
                 HexIterableConverter(),
             ],
             int: [
