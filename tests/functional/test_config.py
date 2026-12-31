@@ -2,6 +2,7 @@ import os
 import re
 import shutil
 from collections.abc import Callable
+from operator import attrgetter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -17,9 +18,10 @@ from ape.utils.os import create_tempdir
 from ape_cache.config import CacheConfig
 from ape_compile.config import Config as CompileConfig
 from ape_ethereum.ecosystem import EthereumConfig, ForkedNetworkConfig, NetworkConfig
+from ape_ethereum.transactions import TransactionType
 from ape_networks.config import CustomNetwork
 from ape_node.provider import EthereumNetworkConfig, EthereumNodeConfig
-from ape_test.config import CoverageReportsConfig, GasConfig, GasExclusion
+from ape_test.config import ApeTestConfig, CoverageReportsConfig, GasConfig, GasExclusion
 from tests.functional.conftest import PROJECT_WITH_LONG_CONTRACTS_FOLDER
 
 if TYPE_CHECKING:
@@ -250,6 +252,110 @@ def test_plugin_config_env_does_not_conflict_with_core(monkeypatch):
     monkeypatch.setenv("APE_MY_PLUGIN_VERSION", "2.0.0")
     assert ApeConfig().version == "1.0.0"
     assert MyConfig().version == "2.0.0"
+
+
+@pytest.mark.parametrize(
+    "cls,name,value,path,expected",
+    [
+        (ApeConfig, "APE_DISPLAY_CALLDATA", "full", "display.calldata", "full"),
+        (ApeConfig, "APE_META_LICENSE", "MIT", "meta.license", "MIT"),
+        (ApeTestConfig, "APE_TEST_GAS_REPORTS", '["terminal"]', "gas.reports", ["terminal"]),
+        (ApeTestConfig, "APE_TEST_PROVIDER_CHAIN_ID", "5", "provider.chain_id", 5),
+        # Nested more than once.
+        (ApeTestConfig, "APE_TEST_COVERAGE_REPORTS_XML", "true", "coverage.reports.xml", True),
+        # Field name has underscores and the model is part of a union.
+        (
+            ApeTestConfig,
+            "APE_TEST_ISOLATION_ENABLE_SESSION",
+            "false",
+            "isolation.enable_session",
+            False,
+        ),
+        (ApeTestConfig, "APE_TEST_ISOLATION", "false", "isolation", False),
+        (
+            EthereumConfig,
+            "APE_ETHEREUM_MAINNET_GAS_LIMIT_MULTIPLIER",
+            "1.5",
+            "mainnet.gas_limit.multiplier",
+            1.5,
+        ),
+        (
+            EthereumConfig,
+            "APE_ETHEREUM_MAINNET_DEFAULT_TRANSACTION_TYPE",
+            "0",
+            "mainnet.default_transaction_type",
+            TransactionType.STATIC,
+        ),
+        (
+            EthereumNodeConfig,
+            "APE_NODE_ETHEREUM_MAINNET",
+            '{"uri": "http://example.com"}',
+            "ethereum.mainnet",
+            {"uri": "http://example.com"},
+        ),
+    ],
+)
+def test_nested_environment_variables(monkeypatch, cls, name, value, path, expected):
+    monkeypatch.setenv(name, value)
+    configs = [cls()]
+    if issubclass(cls, PluginConfig):
+        # This is how the config is loaded when using Ape.
+        configs.append(cls.from_overrides({}))
+
+    for config in configs:
+        assert attrgetter(path)(config) == expected
+
+
+def test_nested_environment_variables_keep_defaults(monkeypatch):
+    default = EthereumConfig().mainnet
+    assert default.block_time != 0
+
+    monkeypatch.setenv("APE_ETHEREUM_MAINNET_REQUIRED_CONFIRMATIONS", "7")
+    actual = EthereumConfig().mainnet
+    assert actual.required_confirmations == 7
+    assert actual.block_time == default.block_time
+    assert actual.base_fee_multiplier == default.base_fee_multiplier
+
+    # Show it works together with setting the whole model as JSON.
+    monkeypatch.setenv("APE_ETHEREUM_MAINNET", '{"block_time": 99}')
+    actual = EthereumConfig().mainnet
+    assert actual.required_confirmations == 7
+    assert actual.block_time == 99
+    assert actual.base_fee_multiplier == default.base_fee_multiplier
+
+
+def test_nested_environment_variables_config_file_takes_precedence(monkeypatch):
+    monkeypatch.setenv("APE_TEST_GAS_REPORTS", '["terminal"]')
+    actual = ApeTestConfig.from_overrides({"gas": {"reports": []}})
+    assert actual.gas.reports == []
+
+    # Show the environment variable is used when only other fields are configured.
+    actual = ApeTestConfig.from_overrides({"gas": {"exclude": [{"method_name": "foo"}]}})
+    assert actual.gas.reports == ["terminal"]
+    assert actual.gas.exclude == [GasExclusion(method_name="foo")]
+
+
+def test_nested_environment_variables_ignores_unknown(monkeypatch):
+    monkeypatch.setenv("APE_TEST_GAS_UNKNOWN", "foo")
+    assert ApeTestConfig() == ApeTestConfig.model_validate({})
+    assert "unknown" not in ApeTestConfig().gas
+
+
+def test_nested_environment_variables_custom_delimiter(monkeypatch):
+    """
+    Show plugins can still use Pydantic's nested delimiter.
+    """
+
+    class SubConfig(PluginConfig):
+        max_retries: int = 1
+        delay: int = 2
+
+    class MyConfig(PluginConfig):
+        model_config = SettingsConfigDict(env_prefix="APE_MY_PLUGIN_", env_nested_delimiter="__")
+        retry: SubConfig = SubConfig(delay=9)
+
+    monkeypatch.setenv("APE_MY_PLUGIN_RETRY__MAX_RETRIES", "5")
+    assert MyConfig().retry == SubConfig(max_retries=5, delay=9)
 
 
 @pytest.mark.parametrize(

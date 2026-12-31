@@ -159,12 +159,18 @@ class NetworkConfig(PluginConfig):
     request_headers: dict = Field(default_factory=dict)
     """Optionally config extra request headers whenever using this network."""
 
+    @field_validator("default_transaction_type", mode="before")
+    @classmethod
+    def validate_default_transaction_type(cls, value):
+        # Environment variables are always strings.
+        return int(value) if isinstance(value, str) and value.isnumeric() else value
+
     @field_validator("gas_limit", mode="before")
     @classmethod
     def validate_gas_limit(cls, value):
         if isinstance(value, dict):
-            value = value.get("auto", {})
-            return AutoGasLimit.model_validate(value)
+            # NOTE: The "auto" key is missing when given a dumped model.
+            return AutoGasLimit.model_validate(value.get("auto", value))
 
         elif value == "auto":
             return AutoGasLimit()

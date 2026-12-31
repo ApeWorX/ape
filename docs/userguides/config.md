@@ -68,6 +68,26 @@ APE_COMPILE_INCLUDE_DEPENDENCIES=true
 
 Notice the `ape-compile` and `ape-test` plugin include their plugin name `APE_COMPILE` and `APE_TEST` respectively where `contracts_folder` only has the prefix `APE_` since it is not part of a plugin.
 
+To set a nested setting, join the names using underscores.
+For example, the following config:
+
+```yaml
+test:
+  gas:
+    reports:
+      - terminal
+ethereum:
+  mainnet:
+    required_confirmations: 5
+```
+
+is the same as these environment variables:
+
+```shell
+APE_TEST_GAS_REPORTS='["terminal"]'
+APE_ETHEREUM_MAINNET_REQUIRED_CONFIRMATIONS=5
+```
+
 Here is the complete list of supported prefixes that come with Ape out-of-the-box:
 
 | Module/Plugin | Prefix       |

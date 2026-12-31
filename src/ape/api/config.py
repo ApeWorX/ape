@@ -1,14 +1,21 @@
 import os
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from enum import Enum
 from functools import cached_property
 from pathlib import Path
-from typing import Any, TypeVar, cast
+from types import UnionType
+from typing import Annotated, Any, TypeVar, Union, cast, get_args, get_origin
 
 import yaml
 from ethpm_types import PackageManifest, PackageMeta, Source
-from pydantic import ConfigDict, Field, ValidationError, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic.fields import FieldInfo
+from pydantic_settings import (
+    BaseSettings,
+    EnvSettingsSource,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
 
 from ape.exceptions import ConfigError, NetworkError
 from ape.logging import logger
@@ -63,7 +70,111 @@ def _find_config_yaml_files(base_path: Path) -> list[Path]:
     return found
 
 
-class PluginConfig(BaseSettings):
+def _find_models(annotation: Any) -> Iterator[type[BaseModel]]:
+    """
+    Find the models a field can be set to, e.g. ``MyModel`` in ``bool | MyModel``.
+    Models inside of containers, such as ``list[MyModel]``, are not included.
+    """
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        yield annotation
+    elif isinstance(annotation, UnionType) or get_origin(annotation) in (Annotated, Union):
+        for arg in get_args(annotation):
+            yield from _find_models(arg)
+
+
+class _ConfigEnvSource(EnvSettingsSource):
+    """
+    Allows setting the fields of nested models, e.g. ``APE_TEST_GAS_REPORTS`` for
+    ``test: gas: reports:``.
+
+    **NOTE**: This looks up the names of the nested fields rather than using Pydantic's
+    ``env_nested_delimiter="_"``, because splitting on underscores does not work for
+    fields that also contain underscores, such as ``enable_session``.
+    """
+
+    @classmethod
+    def from_source(
+        cls,
+        source: EnvSettingsSource,
+        settings_cls: type[BaseModel] | None = None,
+        env_prefix: str | None = None,
+    ) -> "_ConfigEnvSource":
+        return cls(
+            cast(type[BaseSettings], settings_cls or source.settings_cls),
+            case_sensitive=source.case_sensitive,
+            env_prefix=source.env_prefix if env_prefix is None else env_prefix,
+            env_nested_delimiter=source.env_nested_delimiter,
+            env_ignore_empty=source.env_ignore_empty,
+            env_parse_none_str=source.env_parse_none_str,
+            env_parse_enums=source.env_parse_enums,
+        )
+
+    def explode_env_vars(
+        self, field_name: str, field: FieldInfo, env_vars: Mapping[str, str | None]
+    ) -> dict[str, Any]:
+        # Still support plugins configuring their own delimiter.
+        result = super().explode_env_vars(field_name, field, env_vars)
+
+        prefix = f"{self.env_prefix}{field_name}_"
+        match = prefix if self.case_sensitive else prefix.lower()
+        if any(name.startswith(match) for name in env_vars):
+            for model in _find_models(field.annotation):
+                source = self.from_source(self, settings_cls=model, env_prefix=prefix)
+                result = _update_nested(result, source())
+
+        return result
+
+    def prepare_field_value(
+        self, field_name: str, field: FieldInfo, value: Any, value_is_complex: bool
+    ) -> Any:
+        result = super().prepare_field_value(field_name, field, value, value_is_complex)
+        if isinstance(result, dict) and not field.default_factory_takes_validated_data:
+            # Only replace what is set and not the rest of the default.
+            default = field.get_default(call_default_factory=True)
+            if isinstance(default, BaseModel):
+                return _update_nested(default.model_dump(by_alias=True, exclude_unset=True), result)
+
+        return result
+
+
+def _update_nested(base: dict, updates: dict) -> dict:
+    # NOTE: Cannot use `merge_configs()` from `ape.managers.config` because of circular imports.
+    result = {**base}
+    for key, value in updates.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = _update_nested(result[key], value)
+        else:
+            result[key] = value
+
+    return result
+
+
+class _EnvSettings(BaseSettings):
+    """
+    Shared environment variable behavior for all config classes.
+    """
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        if isinstance(env_settings, EnvSettingsSource):
+            env_settings = _ConfigEnvSource.from_source(env_settings)
+
+        return (
+            init_settings,
+            env_settings,
+            dotenv_settings,
+            file_secret_settings,
+        )
+
+
+class PluginConfig(_EnvSettings):
     """
     A base plugin configuration class. Each plugin that includes
     a config API must register a subclass of this class.
@@ -309,7 +420,7 @@ class DisplayConfig(PluginConfig):
     """
 
 
-class ApeConfig(ExtraAttributesMixin, BaseSettings, ManagerAccessMixin):
+class ApeConfig(ExtraAttributesMixin, _EnvSettings, ManagerAccessMixin):
     """
     The top-level config.
     """
