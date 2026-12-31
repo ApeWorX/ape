@@ -1,5 +1,4 @@
 from pydantic import Field
-from pydantic_settings import SettingsConfigDict
 
 from ape.api.config import PluginConfig
 
@@ -33,8 +32,6 @@ class CustomNetwork(PluginConfig):
     for networks using extra data in the block header (e.g. some PoA chains).
     """
 
-    model_config = SettingsConfigDict(extra="allow", env_prefix="APE_NETWORKS_")
-
     @property
     def is_fork(self) -> bool:
         """
@@ -45,4 +42,3 @@ class CustomNetwork(PluginConfig):
 
 class NetworksConfig(PluginConfig):
     custom: list[CustomNetwork] = Field(default_factory=list)
-    model_config = SettingsConfigDict(extra="allow", env_prefix="APE_NETWORKS_")

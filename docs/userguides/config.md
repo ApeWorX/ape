@@ -68,6 +68,26 @@ APE_COMPILE_INCLUDE_DEPENDENCIES=true
 
 Notice the `ape-compile` and `ape-test` plugin include their plugin name `APE_COMPILE` and `APE_TEST` respectively where `contracts_folder` only has the prefix `APE_` since it is not part of a plugin.
 
+To set a nested setting, join the names using underscores.
+For example, the following config:
+
+```yaml
+test:
+  gas:
+    reports:
+      - terminal
+ethereum:
+  mainnet:
+    required_confirmations: 5
+```
+
+is the same as these environment variables:
+
+```shell
+APE_TEST_GAS_REPORTS='["terminal"]'
+APE_ETHEREUM_MAINNET_REQUIRED_CONFIRMATIONS=5
+```
+
 Here is the complete list of supported prefixes that come with Ape out-of-the-box:
 
 | Module/Plugin | Prefix       |
@@ -81,7 +101,9 @@ Here is the complete list of supported prefixes that come with Ape out-of-the-bo
 | ape_node      | APE_NODE     |
 | ape_test      | APE_TEST     |
 
-Each plugin outside the core package may define its own prefix, but the standard is `APE_PLUGINNAME_`.
+Plugins outside the core package work the same way: the prefix is the name of the plugin's package in uppercase, such as `APE_SOLIDITY_` for `ape_solidity`.
+For example, set `APE_SOLIDITY_VERSION` to configure the `version` of the `solidity` plugin.
+Plugins may also define their own prefix, so check the plugin's documentation if a variable does not work.
 
 Using environment variables assists in keeping secrets out of your config files.
 However, the primary config should be file-driven and environment variables should only be used when necessary.
