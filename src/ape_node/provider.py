@@ -14,7 +14,6 @@ from geth.chain import initialize_chain as initialize_gethdev_chain
 from geth.process import BaseGethProcess
 from geth.wrapper import ALL_APIS, construct_test_chain_kwargs
 from pydantic import Field, field_validator
-from pydantic_settings import SettingsConfigDict
 from requests.exceptions import ConnectionError
 from web3.middleware import ExtraDataToPOAMiddleware
 
@@ -434,8 +433,6 @@ class EthereumNetworkConfig(PluginConfig):
         }
     )
 
-    model_config = SettingsConfigDict(extra="allow", env_prefix="APE_NODE_")
-
     @field_validator("local", mode="before")
     @classmethod
     def _validate_local(cls, value):
@@ -498,8 +495,6 @@ class EthereumNodeConfig(PluginConfig):
     """
     RPC APIs to enable. Defaults to all geth APIs.
     """
-
-    model_config = SettingsConfigDict(extra="allow", env_prefix="APE_NODE_")
 
     @field_validator("call_trace_approach", mode="before")
     @classmethod

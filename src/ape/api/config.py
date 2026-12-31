@@ -67,9 +67,26 @@ class PluginConfig(BaseSettings):
     """
     A base plugin configuration class. Each plugin that includes
     a config API must register a subclass of this class.
+
+    Every setting can also be set using an environment variable. The prefix comes
+    from the name of the plugin's package, e.g. ``APE_MY_PLUGIN_`` for ``ape_my_plugin``.
+    To use a different prefix, set ``env_prefix`` in the ``model_config`` of the subclass.
     """
 
     model_config = SettingsConfigDict(extra="allow", env_prefix="APE_")
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs):
+        super().__pydantic_init_subclass__(**kwargs)
+        package = cls.__module__.partition(".")[0]
+        parent = next(base for base in cls.__mro__[1:] if issubclass(base, PluginConfig))
+        if (
+            package.startswith("ape_")
+            and package != parent.__module__.partition(".")[0]
+            # Else, the subclass set its own prefix.
+            and cls.model_config.get("env_prefix") == parent.model_config.get("env_prefix")
+        ):
+            cls.model_config["env_prefix"] = f"{package.upper()}_"
 
     @classmethod
     def from_overrides(

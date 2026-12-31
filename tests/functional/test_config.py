@@ -208,6 +208,50 @@ def test_model_validate_handles_environment_variables():
         )
 
 
+def test_plugin_config_env_prefix_from_package():
+    def make_config(module: str, base: type[PluginConfig] = PluginConfig, **namespace):
+        namespace = {"__module__": module, "__annotations__": {"version": str}, **namespace}
+        return type("MyConfig", (base,), {"version": "", **namespace})
+
+    config_cls = make_config("ape_my_plugin.config")
+    assert config_cls.model_config["env_prefix"] == "APE_MY_PLUGIN_"
+
+    # Show subclassing another plugin's config uses the prefix of the new plugin.
+    assert issubclass(config_cls, PluginConfig)
+    l2_config_cls = make_config("ape_my_l2.ecosystem", base=EthereumConfig)
+    assert l2_config_cls.model_config["env_prefix"] == "APE_MY_L2_"
+    assert EthereumConfig.model_config["env_prefix"] == "APE_ETHEREUM_"
+
+    # Show plugins can still choose their own prefix, including for its subclasses.
+    custom_cls = make_config(
+        "ape_my_plugin.config", model_config=SettingsConfigDict(env_prefix="APE_CUSTOM_")
+    )
+    assert custom_cls.model_config["env_prefix"] == "APE_CUSTOM_"
+    sub_cls = make_config("ape_my_plugin.other", base=custom_cls)
+    assert sub_cls.model_config["env_prefix"] == "APE_CUSTOM_"
+
+    # Show classes outside of plugins are unaffected.
+    assert make_config("tests.config").model_config["env_prefix"] == "APE_"
+
+
+def test_plugin_config_env_does_not_conflict_with_core(monkeypatch):
+    """
+    Before, plugins without their own prefix read core's environment variables.
+    """
+
+    class MyConfig(PluginConfig):
+        __module__ = "ape_my_plugin.config"
+        version: str = ""
+
+    monkeypatch.setenv("APE_VERSION", "1.0.0")
+    assert ApeConfig().version == "1.0.0"
+    assert MyConfig().version == ""
+
+    monkeypatch.setenv("APE_MY_PLUGIN_VERSION", "2.0.0")
+    assert ApeConfig().version == "1.0.0"
+    assert MyConfig().version == "2.0.0"
+
+
 @pytest.mark.parametrize(
     "file", ("ape-config.yml", "ape-config.yaml", "ape-config.json", "pyproject.toml")
 )
