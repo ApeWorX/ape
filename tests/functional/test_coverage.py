@@ -16,6 +16,7 @@ from ape.types.coverage import (
     FunctionCoverage,
 )
 from ape.types.trace import SourceTraceback
+from ape.utils.trace import parse_coverage_tables
 
 STMT_0_HIT = 12
 STMT_1_HIT = 9
@@ -272,3 +273,25 @@ class TestCoverageTracker:
                     and mock_compiler.ext in compilers.__dict__["registered_compilers"]
                 ):
                     del compilers.__dict__["registered_compilers"][mock_compiler.ext]
+
+
+@pytest.mark.parametrize("statement", (True, False))
+@pytest.mark.parametrize("num_overloads", (1, 2, 3, 4))
+def test_parse_coverage_tables_verbose_overloads(num_overloads, statement, bar_function):
+    """
+    Every function sharing its name with another one is shown using its full name.
+    """
+    full_names = ["foo()", "foo(address)", "foo(bytes32)", "foo(uint256)"][:num_overloads]
+    overloads = [
+        FunctionCoverage(name="foo", full_name=n, statements=create_statements(20, 21, 22))
+        for n in full_names
+    ]
+    contract = ContractCoverage(name="Contract", functions=[*overloads, bar_function])
+    source = ContractSourceCoverage(source_id="Contract.vy", contracts=[contract])
+    project = CoverageProject(name="__local__", sources=[source])
+    report = CoverageReport(source_folders=[Path.cwd()], projects=[project], timestamp=0)
+
+    (table,) = parse_coverage_tables(report, verbose=True, statement=statement)
+
+    expected = full_names if num_overloads > 1 else ["foo"]
+    assert list(table.columns[0].cells) == ["bar", *expected]

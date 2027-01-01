@@ -386,22 +386,8 @@ def _parse_verbose_coverage(coverage: "CoverageReport", statement: bool = True) 
 
                 # Handle cases where normal names are duplicated.
                 # Use full names in this case.
-                rows_corrected = []
-                while rows:
-                    row = rows.pop()
-                    if row[0] in [r[0] for r in rows]:
-                        # Use full-name for all with same name.
-                        rows_corrected.append(row[1:])
-                        for subrow in rows:
-                            if subrow[0] != row[0]:
-                                continue
-
-                            rows_corrected.append(subrow[1:])
-                            rows.remove(subrow)
-
-                    else:
-                        # Use smaller name (no duplicates).
-                        rows_corrected.append((row[0], *row[2:]))
+                names = [r[0] for r in rows]
+                rows_corrected = [r[1:] if names.count(r[0]) > 1 else (r[0], *r[2:]) for r in rows]
 
                 for tbl_row in sorted(rows_corrected):
                     table.add_row(*tbl_row)
