@@ -581,6 +581,63 @@ def test_get_attempts_explorer_logs_rate_limit_error_from_explorer(
         mock_explorer.get_contract_type.reset_mock()
 
 
+@explorer_test
+def test_instance_at_precompile_skips_explorer_only_with_local_type(
+    mock_explorer, create_mock_sepolia, chain
+):
+    precompile_address = "0x0000000000000000000000000000000000000807"
+    precompile_ct = ContractType(
+        contractName="HyperOraclePrecompile",
+        abi=[
+            {
+                "type": "function",
+                "name": "oraclePx",
+                "stateMutability": "view",
+                "inputs": [{"name": "index", "type": "uint32"}],
+                "outputs": [{"name": "", "type": "uint64"}],
+            }
+        ],
+    )
+    explorer_ct = ContractType(contractName="ExplorerResolved", abi=precompile_ct.abi)
+
+    with create_mock_sepolia() as network:
+        mock_explorer.get_contract_type.reset_mock()
+        mock_explorer.get_contract_type.return_value = explorer_ct
+        network.__dict__["explorer"] = mock_explorer
+        try:
+            # 1. With an explicit local ContractType (e.g. `project.MyPrecompile.at(addr)`),
+            # a codeless address skips the explorer and uses the provided type.
+            del chain.contracts[precompile_address]
+            instance = chain.contracts.instance_at(precompile_address, contract_type=precompile_ct)
+            assert instance.contract_type == precompile_ct
+            assert mock_explorer.get_contract_type.call_count == 0
+
+            # 2. With `abi=...`, a codeless address also skips the explorer.
+            del chain.contracts[precompile_address]
+            abi_instance = chain.contracts.instance_at(precompile_address, abi=precompile_ct.abi)
+            assert len(abi_instance.contract_type.abi) == 1
+            assert mock_explorer.get_contract_type.call_count == 0
+
+            # 3. Without a local ContractType (e.g. `Contract(addr)` on a pre-deploy fork),
+            # explorer discovery is preserved.
+            del chain.contracts[precompile_address]
+            discovered = chain.contracts.instance_at(precompile_address)
+            assert discovered.contract_type == explorer_ct
+            assert mock_explorer.get_contract_type.call_count == 1
+
+            # 4. `replace=True` still forces an explorer refresh even with a local default.
+            mock_explorer.get_contract_type.reset_mock()
+            refreshed = chain.contracts.instance_at(
+                precompile_address, contract_type=precompile_ct, replace=True
+            )
+            assert refreshed.contract_type.name == explorer_ct.name
+            assert mock_explorer.get_contract_type.call_count == 1
+        finally:
+            del chain.contracts[precompile_address]
+            network.__dict__["explorer"] = None
+            mock_explorer.get_contract_type.reset_mock()
+
+
 def test_cache_non_checksum_address(chain, vyper_contract_instance):
     """
     When caching a non-checksum address, it should use its checksum

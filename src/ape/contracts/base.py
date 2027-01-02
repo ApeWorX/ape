@@ -45,7 +45,7 @@ from ape.utils.basemodel import (
     get_attribute_with_extras,
     only_raise_attribute_error,
 )
-from ape.utils.misc import log_instead_of_fail
+from ape.utils.misc import is_zero_hex, log_instead_of_fail
 
 if TYPE_CHECKING:
     from ethpm_types.abi import ConstructorABI, ErrorABI, MethodABI
@@ -108,10 +108,16 @@ class ContractConstructor(ManagerAccessMixin):
 
 
 class ContractCall(ManagerAccessMixin):
-    def __init__(self, abi: "MethodABI", address: "AddressType") -> None:
+    def __init__(
+        self,
+        abi: "MethodABI",
+        address: "AddressType",
+        require_returndata: bool = False,
+    ) -> None:
         super().__init__()
         self.abi = abi
         self.address = address
+        self._require_returndata = require_returndata
 
     @log_instead_of_fail(default="<ContractCall>")
     def __repr__(self) -> str:
@@ -129,14 +135,22 @@ class ContractCall(ManagerAccessMixin):
         txn.chain_id = self.provider.network.chain_id
 
         result = self.provider.send_call(txn, **kwargs)
+        enforce_nonempty = self._require_returndata and kwargs.get("raise_on_revert", True)
 
-        # If the result is raw bytes, handle it directly.
-        if isinstance(result, HexBytes):
-            return self._decode_returndata(result) if decode_output else result
+        # If the result is raw bytes (or "0x" str on raise_on_revert=False), handle it directly.
+        if isinstance(result, (HexBytes, bytes, str)):
+            raw_bytes = result if isinstance(result, HexBytes) else HexBytes(result)
+            if enforce_nonempty and not raw_bytes:
+                raise ContractNotDeployedError(self.address, self.provider.network_choice)
+
+            return self._decode_returndata(raw_bytes) if decode_output else raw_bytes
 
         # At this point, result must be a CallResult.
         # Note: type hinting here is for clarity only.
         call_result: CallResult = result  # type: ignore
+
+        if enforce_nonempty and not call_result.returndata and not call_result.revert:
+            raise ContractNotDeployedError(self.address, self.provider.network_choice)
 
         if not decode_output:
             return call_result.returndata
@@ -308,13 +322,17 @@ class ContractMethodHandler(ManagerAccessMixin):
 
 class ContractCallHandler(ContractMethodHandler):
     def __call__(self, *args, **kwargs) -> Any:
-        self._validate_is_contract()
+        is_contract = self.contract.is_contract
+        if not is_contract and is_zero_hex(str(self.contract.address)):
+            raise ContractNotDeployedError(self.contract.address, self.provider.network_choice)
+
         selected_abi = _select_method_abi(self.abis, args, encode_check=self._can_encode)
         arguments = self.conversion_manager.convert_method_args(selected_abi, args)
 
         return ContractCall(
             abi=selected_abi,
             address=self.contract.address,
+            require_returndata=not is_contract,
         )(*arguments, **kwargs)
 
     def as_transaction(self, *args, **kwargs):
