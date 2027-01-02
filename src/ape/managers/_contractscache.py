@@ -685,7 +685,14 @@ class ContractCache(BaseManager):
 
         contract_type = None
         # Also gets cached to disk for faster lookup next time.
-        if fetch_from_explorer:
+        # When a local fallback `default` is already supplied (and not `replace=True`),
+        # avoid querying the explorer if the address has no on-chain bytecode (e.g. precompiles).
+        should_fetch_from_explorer = (
+            fetch_from_explorer
+            and self.provider.network.explorer is not None
+            and (default is None or replace or self._has_code(address_key))
+        )
+        if should_fetch_from_explorer:
             contract_type = self._get_contract_type_from_explorer(address_key)
 
         # When replacing with both an explorer result and a default, merge them
@@ -842,12 +849,19 @@ class ContractCache(BaseManager):
             # Attempt as str.
             raise ValueError(f"Unknown address value '{address}'.")
 
+        should_fetch = fetch_from_explorer and not (
+            abi is not None
+            and contract_type is None
+            and not replace
+            and self.provider.network.explorer is not None
+            and not self._has_code(contract_address)
+        )
         try:
             # Always attempt to get an existing contract type to update caches
             contract_type = self.get(
                 contract_address,
                 default=contract_type,
-                fetch_from_explorer=fetch_from_explorer,
+                fetch_from_explorer=should_fetch,
                 fetch_from_disk=fetch_from_disk,
                 proxy_info=proxy_info,
                 detect_proxy=detect_proxy,
@@ -1013,6 +1027,15 @@ class ContractCache(BaseManager):
                     cache.memory = {}
 
         self.deployments.clear_local()
+
+    def _has_code(self, address: AddressType) -> bool:
+        code = self.chain_manager.get_code(address)
+        if isinstance(code, bytes):
+            return len(code) > 0
+        elif isinstance(code, str):
+            return len(bytes.fromhex(code.removeprefix("0x"))) > 0
+
+        return bool(code)
 
     def _get_contract_type_from_explorer(self, address: AddressType) -> ContractType | None:
         if not self.provider.network.explorer:
